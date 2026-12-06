@@ -15,6 +15,7 @@ import {
   File,
   FunnelSimple,
   Infinity as InfinityGlyph,
+  List as ListGlyph,
   ListBullets,
   Notebook as NotebookGlyph,
   PencilSimple,
@@ -137,6 +138,7 @@ export const FileIcon = icon(File);
 export const FilterIcon = icon(FunnelSimple);
 export const CanvasIcon = icon(InfinityGlyph);
 export const ListIcon = icon(ListBullets);
+export const MenuIcon = icon(ListGlyph);
 export const GridIcon = icon(SquaresFour);
 export const NotebookIcon = icon(NotebookGlyph);
 export const PencilIcon = icon(PencilSimple);

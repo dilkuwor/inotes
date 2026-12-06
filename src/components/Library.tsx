@@ -56,7 +56,7 @@ import {
   MoreIcon,
   PlusIcon,
   SearchIcon,
-  SidebarIcon,
+  MenuIcon,
   StarIcon,
   TagIcon,
   TrashIcon,
@@ -580,7 +580,7 @@ export default function Library() {
       open={drawer}
       pinned={settings.librarySidebar}
       onClose={() => setDrawer(false)}
-      onCollapse={() => setSettings({ librarySidebar: false })}
+      onCollapse={() => setSettings({ librarySidebar: !settings.librarySidebar })}
       onSettings={() => setShowSettings((v) => !v)}
       onHelp={() => setHelp(true)}
       settingsOpen={showSettings}
@@ -810,11 +810,12 @@ export default function Library() {
       <SignInResult />
       <header className="flex flex-wrap items-center gap-x-3 gap-y-4 mb-8">
         <button
-          className={`h-11 w-11 -ml-2 grid place-items-center shrink-0 rounded-xl text-slate-500 hover:bg-black/5 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white ${settings.librarySidebar ? 'lg:hidden' : ''}`}
+          className="h-10 w-10 grid place-items-center shrink-0 rounded-full border border-black/10 dark:border-white/15 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 shadow-md transition-colors hover:text-blue-600 dark:hover:text-blue-400 active:scale-95 lg:hidden"
           onClick={toggleSidebar}
-          title="Show sidebar"
+          aria-label="Open the sidebar"
+          title="Menu"
         >
-          <SidebarIcon size={22} />
+          <MenuIcon size={20} />
         </button>
         <div className="mr-auto min-w-0">
           {folderId && (

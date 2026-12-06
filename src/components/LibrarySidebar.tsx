@@ -4,7 +4,7 @@ import { useState } from 'react';
 import type { Folder, Notebook } from '@/lib/db';
 import { COVER_COLORS, deleteFolder, isInside, setFolderColor } from '@/lib/repo';
 import { AccountButton } from './Account';
-import { BookIcon, ChevronIcon, ClockIcon, FolderIcon, HelpIcon, InboxIcon, MoreIcon, PlusIcon, SettingsIcon, SidebarIcon, StarIcon, TagIcon, TrashIcon } from './icons';
+import { BackIcon, BookIcon, ChevronIcon, ClockIcon, CloseIcon, FolderIcon, HelpIcon, InboxIcon, MoreIcon, PlusIcon, SettingsIcon, StarIcon, TagIcon, TrashIcon } from './icons';
 
 export interface LibraryPlace {
   folderId?: string;
@@ -53,7 +53,7 @@ export default function LibrarySidebar({
   /** Shown as a column on wide screens. */
   pinned: boolean;
   onClose: () => void;
-  /** Hide the pinned sidebar (wide screens). */
+  /** Fold the sidebar to icons, or open it again (wide screens). */
   onCollapse: () => void;
   onSettings: () => void;
   onHelp: () => void;
@@ -165,113 +165,136 @@ export default function LibrarySidebar({
 
   const heading = 'px-3 pt-4 pb-1.5 text-sm font-medium text-slate-500 flex items-center';
 
-  const body = (drawer: boolean) => (
-    <div className="flex h-full flex-col">
-    <nav className="flex-1 overflow-y-auto p-3 pt-[max(1.25rem,env(safe-area-inset-top))]">
-      <div className="flex items-center justify-between pl-2 pb-5">
-        <span className="flex items-center gap-2.5">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/icon.svg" alt="" className="h-8 w-8" />
-          <span className="display text-[22px] font-bold tracking-tight">iNotes</span>
-        </span>
+  /** Folded to a strip of icons (wide screens): labels and counts go, every item keeps its icon. */
+  const body = (drawer: boolean) => {
+    const rail = !drawer && !pinned;
+    const label = (t: React.ReactNode) => (rail ? <span className="sr-only">{t}</span> : t);
+    const num = (n: number) => (rail ? null : count(n));
+    const item = rail ? `${row} justify-center !px-0 h-11` : row;
+    const nav = (on: boolean, title: string, onClick: () => void, icon: React.ReactNode, n?: number, drop?: string) => (
+      <li>
         <button
-          className="h-9 w-9 grid place-items-center rounded-lg text-slate-500 hover:bg-black/5 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white"
-          onClick={drawer ? onClose : onCollapse}
-          title="Hide sidebar"
+          data-drop-id={drop}
+          title={rail ? title : undefined}
+          className={`${item} ${drop && overDrop === drop ? 'ring-2 ring-blue-500 bg-blue-500/10' : active(on)}`}
+          onClick={onClick}
         >
-          <SidebarIcon size={22} />
+          {icon} {label(title)} {n !== undefined && num(n)}
         </button>
-      </div>
-      <ul className="space-y-0.5">
-        <li>
-          <button className={`${row} ${active(isHome)}`} onClick={() => go({})}>
-            <BookIcon size={22} /> All Notebooks {count(notebooks.length)}
-          </button>
-        </li>
-        <li>
-          <button className={`${row} ${active(place.view === 'favorites')}`} onClick={() => go({ view: 'favorites' })}>
-            <StarIcon size={22} /> Favorites {count(notebooks.filter((n) => n.favorite).length)}
-          </button>
-        </li>
-        <li>
-          <button className={`${row} ${active(place.view === 'recent')}`} onClick={() => go({ view: 'recent' })}>
-            <ClockIcon size={22} /> Recent {count(notebooks.filter((n) => n.updatedAt >= recentCut).length)}
-          </button>
-        </li>
-        <li>
-          <button
-            data-drop-id="root"
-            className={`${row} ${overDrop === 'root' ? 'ring-2 ring-blue-500 bg-blue-500/10' : active(place.view === 'unfiled')}`}
-            onClick={() => go({ view: 'unfiled' })}
-          >
-            <InboxIcon size={22} /> Unfiled {count(notebooks.filter((n) => !n.folderId || !known.has(n.folderId)).length)}
-          </button>
-        </li>
-        <li>
-          <button className={`${row} ${active(place.view === 'trash')}`} onClick={() => go({ view: 'trash' })}>
-            <TrashIcon size={22} /> Trash {count(trashCount)}
-          </button>
-        </li>
-      </ul>
-      <hr className="mx-3 mt-3 border-black/5 dark:border-white/10" />
-
-      <div className={heading}>
-        Subjects
-        <button className="ml-auto h-6 w-6 grid place-items-center rounded-md hover:bg-black/5 dark:hover:bg-white/10" title="New subject" onClick={() => onNewSubject()}>
-          <PlusIcon size={18} />
-        </button>
-      </div>
-      {folders.length ? (
-        <ul className="space-y-0.5">{children(undefined).map((f) => subject(f, 0))}</ul>
-      ) : (
-        <button className="mx-2.5 text-left text-sm text-blue-600 dark:text-blue-400" onClick={() => onNewSubject()}>
-          + Add a subject, like “Biology” or “Work”
-        </button>
-      )}
-
-      {tags.length > 0 && (
-        <>
-          <div className={heading}>Tags</div>
+      </li>
+    );
+    return (
+      <div className="flex h-full flex-col">
+        <nav className={`flex-1 overflow-y-auto overflow-x-hidden pt-[max(1.25rem,env(safe-area-inset-top))] ${rail ? 'px-3' : 'p-3'}`}>
+          <div className={`flex items-center pb-5 ${rail ? 'justify-center' : 'justify-between pl-2'}`}>
+            <span className="flex items-center gap-2.5">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src="/icon.svg" alt="iNotes" className="h-8 w-8" />
+              {!rail && <span className="display text-[22px] font-bold tracking-tight">iNotes</span>}
+            </span>
+            {drawer && (
+              <button className="h-9 w-9 grid place-items-center rounded-lg text-slate-500 hover:bg-black/5 dark:hover:bg-white/10" onClick={onClose} title="Close">
+                <CloseIcon size={20} />
+              </button>
+            )}
+          </div>
           <ul className="space-y-0.5">
-            {tags.map((t) => (
-              <li key={t}>
-                <button className={`${row} ${active(place.tag === t)}`} onClick={() => go({ tag: t })}>
-                  <TagIcon size={20} className="text-slate-400" />
-                  <span className="truncate">#{t}</span>
-                  {count(notebooks.filter((n) => n.tags?.includes(t)).length)}
+            {nav(isHome, 'All Notebooks', () => go({}), <BookIcon size={22} />, notebooks.length)}
+            {nav(place.view === 'favorites', 'Favorites', () => go({ view: 'favorites' }), <StarIcon size={22} />, notebooks.filter((n) => n.favorite).length)}
+            {nav(place.view === 'recent', 'Recent', () => go({ view: 'recent' }), <ClockIcon size={22} />, notebooks.filter((n) => n.updatedAt >= recentCut).length)}
+            {nav(place.view === 'unfiled', 'Unfiled', () => go({ view: 'unfiled' }), <InboxIcon size={22} />, notebooks.filter((n) => !n.folderId || !known.has(n.folderId)).length, 'root')}
+            {nav(place.view === 'trash', 'Trash', () => go({ view: 'trash' }), <TrashIcon size={22} />, trashCount)}
+          </ul>
+          <hr className="mx-3 mt-3 border-black/5 dark:border-white/10" />
+
+          {rail ? (
+            <ul className="mt-3 space-y-0.5">
+              {children(undefined).map((f) => (
+                <li key={f.id}>
+                  <button
+                    data-drop-id={f.id}
+                    title={f.name}
+                    className={`${item} ${overDrop === f.id ? 'ring-2 ring-blue-500 bg-blue-500/10' : active(place.folderId === f.id)}`}
+                    onClick={() => go({ folder: f.id })}
+                  >
+                    <span style={{ color: f.color ?? '#94a3b8' }}>
+                      <FolderIcon size={22} filled />
+                    </span>
+                    <span className="sr-only">{f.name}</span>
+                  </button>
+                </li>
+              ))}
+              <li>
+                <button title="New subject" className={`${item} text-slate-500 hover:bg-black/5 dark:hover:bg-white/10`} onClick={() => onNewSubject()}>
+                  <PlusIcon size={20} />
                 </button>
               </li>
-            ))}
-          </ul>
-        </>
-      )}
+            </ul>
+          ) : (
+            <>
+              <div className={heading}>
+                Subjects
+                <button className="ml-auto h-6 w-6 grid place-items-center rounded-md hover:bg-black/5 dark:hover:bg-white/10" title="New subject" onClick={() => onNewSubject()}>
+                  <PlusIcon size={18} />
+                </button>
+              </div>
+              {folders.length ? (
+                <ul className="space-y-0.5">{children(undefined).map((f) => subject(f, 0))}</ul>
+              ) : (
+                <button className="mx-2.5 text-left text-sm text-blue-600 dark:text-blue-400" onClick={() => onNewSubject()}>
+                  + Add a subject, like “Biology” or “Work”
+                </button>
+              )}
 
-    </nav>
-    <div className="relative shrink-0 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
-      <div className="mb-2 border-b border-black/5 dark:border-white/10 pb-2 empty:hidden">
-        <AccountButton variant="row" />
+              {tags.length > 0 && (
+                <>
+                  <div className={heading}>Tags</div>
+                  <ul className="space-y-0.5">
+                    {tags.map((t) => (
+                      <li key={t}>
+                        <button className={`${row} ${active(place.tag === t)}`} onClick={() => go({ tag: t })}>
+                          <TagIcon size={20} className="text-slate-400" />
+                          <span className="truncate">#{t}</span>
+                          {count(notebooks.filter((n) => n.tags?.includes(t)).length)}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+            </>
+          )}
+        </nav>
+        <div className={`relative shrink-0 pb-[max(0.75rem,env(safe-area-inset-bottom))] ${rail ? 'px-3 pt-3' : 'p-3'}`}>
+          {!rail && (
+            <div className="mb-2 border-b border-black/5 dark:border-white/10 pb-2 empty:hidden">
+              <AccountButton variant="row" />
+            </div>
+          )}
+          <button
+            title={rail ? 'Settings' : undefined}
+            className={`${item} ${active(settingsOpen)}`}
+            onClick={() => {
+              onSettings();
+              onClose();
+            }}
+          >
+            <SettingsIcon size={22} /> {label('Settings')}
+          </button>
+          <button
+            title={rail ? 'Help & Feedback' : undefined}
+            className={`${item} hover:bg-black/5 dark:hover:bg-white/10`}
+            onClick={() => {
+              onHelp();
+              onClose();
+            }}
+          >
+            <HelpIcon size={22} /> {label('Help & Feedback')}
+          </button>
+        </div>
       </div>
-      <button
-        className={`${row} ${active(settingsOpen)}`}
-        onClick={() => {
-          onSettings();
-          onClose();
-        }}
-      >
-        <SettingsIcon size={22} /> Settings
-      </button>
-      <button
-        className={`${row} hover:bg-black/5 dark:hover:bg-white/10`}
-        onClick={() => {
-          onHelp();
-          onClose();
-        }}
-      >
-        <HelpIcon size={22} /> Help &amp; Feedback
-      </button>
-    </div>
-    </div>
-  );
+    );
+  };
 
   return (
     <>
@@ -285,8 +308,21 @@ export default function LibrarySidebar({
           </aside>
         </div>
       )}
-      <aside className={`hidden ${pinned ? 'lg:block' : ''} sticky top-0 h-dvh w-72 shrink-0 border-r border-black/5 dark:border-white/10 bg-white/50 dark:bg-slate-900/60`}>
+      <aside
+        className={`hidden lg:block sticky top-0 h-dvh shrink-0 border-r border-black/5 dark:border-white/10 bg-white/50 dark:bg-slate-900/60 transition-[width] duration-200 ${pinned ? 'w-72' : 'w-[76px]'}`}
+      >
         {body(false)}
+        {/* LoomStudio-style: a round button on the sidebar's edge folds it to icons and back. */}
+        <button
+          type="button"
+          onClick={onCollapse}
+          aria-label={pinned ? 'Collapse the sidebar' : 'Expand the sidebar'}
+          aria-expanded={pinned}
+          title={pinned ? 'Collapse' : 'Expand'}
+          className="absolute -right-3.5 top-7 z-30 grid h-7 w-7 place-items-center rounded-full border border-black/10 dark:border-white/15 bg-white dark:bg-slate-800 text-slate-500 shadow-md transition-colors hover:text-blue-600 dark:hover:text-blue-400"
+        >
+          <BackIcon size={14} className={`transition-transform ${pinned ? '' : 'rotate-180'}`} />
+        </button>
       </aside>
     </>
   );

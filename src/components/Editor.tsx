@@ -53,6 +53,7 @@ import {
 import PageThumb from './PageThumb';
 import {
   BackIcon,
+  GridIcon,
   CloseIcon,
   CopyIcon,
   CropIcon,
@@ -73,7 +74,6 @@ import {
   ShapesIcon,
   RedoIcon,
   RulerIcon,
-  SidebarIcon,
   SparkleIcon,
   TextIcon,
   TrashIcon,
@@ -113,6 +113,8 @@ const GAP = 40;
 const STRIDE = PAGE_H + GAP;
 const ADD_TILE_H = 160;
 const MARGIN = 24;
+/** Room above the first page so the floating toolbar doesn't cover it. */
+const TOP = 76;
 /** Touches this soon after the Pencil lifts or hovers are treated as a resting palm. */
 const PALM_WINDOW_MS = 400;
 const MIN_ZOOM = 0.2;
@@ -180,7 +182,7 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
   const loadingDocs = useRef(new Set<string>());
   const history = useRef(new History());
   const bitmaps = useRef(new Map<string, ImageBitmap | null>());
-  const viewRef = useRef<View>({ x: 0, y: MARGIN, s: 1 });
+  const viewRef = useRef<View>({ x: 0, y: TOP, s: 1 });
   const sizeRef = useRef({ w: 0, h: 0, dpr: 1 });
   const laidOut = useRef(false);
   /** True until the user zooms; while true, resizing re-fits the page to the width. */
@@ -284,7 +286,7 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
     const contentH = (layout.current.total + (addTileShown() ? ADD_TILE_H : 0)) * v.s;
     const pw = layout.current.maxW * v.s;
     const x = pw <= w ? (w - pw) / 2 : clamp(v.x, w - pw - MARGIN, MARGIN);
-    const y = clamp(v.y, Math.min(MARGIN, h - contentH - MARGIN), MARGIN);
+    const y = clamp(v.y, Math.min(TOP, h - contentH - MARGIN), TOP);
     return { s: v.s, x, y };
   };
 
@@ -295,7 +297,7 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
 
   const scrollToPage = (i: number) => {
     const v = viewRef.current;
-    setView({ ...v, y: MARGIN - (layout.current.tops[i] ?? 0) * v.s });
+    setView({ ...v, y: TOP - (layout.current.tops[i] ?? 0) * v.s });
   };
 
   /** Scale so the page fills the width. Keeps the scroll position unless jumping to the current page. */
@@ -304,7 +306,7 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
     const { w } = sizeRef.current;
     const v = viewRef.current;
     const s = clamp((w - MARGIN * 2) / layout.current.maxW, MIN_ZOOM, 2);
-    const y = keepScroll ? (v.y / v.s) * s : MARGIN - (layout.current.tops[currentRef.current] ?? 0) * s;
+    const y = keepScroll ? (v.y / v.s) * s : TOP - (layout.current.tops[currentRef.current] ?? 0) * s;
     setView({ s, x: 0, y });
   };
 
@@ -1712,11 +1714,13 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
             <BackIcon />
           </Link>
           <button
-            className={`${iconBtn} ${settings.sidebar ? activeBtn : ''}`}
-            title="Page thumbnails"
+            className={`h-9 pl-2 pr-2.5 rounded-lg flex items-center gap-1.5 text-sm font-medium ${settings.sidebar ? activeBtn : 'text-slate-600 dark:text-slate-300 hover:bg-black/5 dark:hover:bg-white/10'}`}
+            title={settings.sidebar ? 'Hide pages' : 'Show pages'}
+            aria-pressed={settings.sidebar}
             onClick={() => setSettings({ sidebar: !settings.sidebar })}
           >
-            <SidebarIcon />
+            <GridIcon size={18} />
+            <span className="tabular-nums">{list.length || ''}</span>
           </button>
           <div className="min-w-0 ml-1 leading-tight">
             <div className="display text-sm font-semibold truncate">{notebook?.title ?? ''}</div>
@@ -1746,9 +1750,22 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
         </header>
       )}
 
-      <div className="flex flex-1 min-h-0">
+      <div className="relative flex flex-1 min-h-0">
         {settings.sidebar && !focus && (
-          <aside className="w-36 shrink-0 overflow-y-auto border-r border-black/5 dark:border-white/10 bg-white/60 dark:bg-slate-900/60 p-3 space-y-3">
+          <aside className="w-40 shrink-0 overflow-y-auto border-r border-black/5 dark:border-white/10 bg-white/70 dark:bg-slate-900/70">
+            <div className="sticky top-0 z-10 flex items-center gap-2 px-3 h-11 bg-white/90 dark:bg-slate-900/90 backdrop-blur border-b border-black/5 dark:border-white/10">
+              <span className="text-sm font-semibold">Pages</span>
+              <span className="rounded-full bg-black/5 dark:bg-white/10 px-1.5 text-xs tabular-nums text-slate-500">{list.length}</span>
+              <button
+                className="ml-auto h-7 w-7 grid place-items-center rounded-lg text-slate-500 hover:bg-black/5 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white"
+                title="Hide pages"
+                aria-label="Hide pages"
+                onClick={() => setSettings({ sidebar: false })}
+              >
+                <BackIcon size={16} />
+              </button>
+            </div>
+            <div className="p-3 space-y-4">
             {list.map((p, i) => (
               <button key={p.id} className="block w-full text-center" onClick={() => scrollToPage(i)}>
                 {p.section && (
@@ -1760,9 +1777,13 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
                 <PageThumb
                   page={p}
                   scale={0.2}
-                  className={`rounded-md shadow-sm transition ${i === current ? 'ring-2 ring-blue-500' : 'ring-1 ring-black/10'}`}
+                  className={`rounded-md shadow-sm transition ${i === current ? 'ring-[3px] ring-blue-500 ring-offset-2 ring-offset-white dark:ring-offset-slate-900' : 'ring-1 ring-black/10 hover:ring-black/25'}`}
                 />
-                <span className={`text-xs ${i === current ? 'text-blue-600 font-semibold' : 'text-slate-500'}`}>{i + 1}</span>
+                <span
+                  className={`mt-1.5 inline-block min-w-6 rounded-full px-1.5 text-xs tabular-nums ${i === current ? 'bg-blue-600 text-white font-semibold' : 'text-slate-500'}`}
+                >
+                  {i + 1}
+                </span>
               </button>
             ))}
             <button
@@ -1772,6 +1793,7 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
             >
               <PlusIcon size={24} />
             </button>
+            </div>
           </aside>
         )}
 
