@@ -33,7 +33,7 @@ export default function Trash() {
   const empty = data && !data.notebooks.length && !data.pages.length;
 
   return (
-    <main className="min-h-full max-w-6xl mx-auto px-6 pb-20 pt-[max(1.5rem,env(safe-area-inset-top))]">
+    <main className="min-h-full w-full max-w-[1800px] mx-auto px-6 lg:px-10 pb-20 pt-[max(1.5rem,env(safe-area-inset-top))]">
       <Link href="/" className="inline-flex items-center gap-1 text-sm text-blue-600 dark:text-blue-400 mb-4 -ml-1">
         <BackIcon size={18} /> Notebooks
       </Link>

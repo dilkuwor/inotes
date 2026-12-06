@@ -578,7 +578,7 @@ export default function Library() {
                     db.notebooks.update(nb.id, { favorite: !nb.favorite });
                   }}
                 >
-                  <StarIcon size={16} className={nb.favorite ? 'fill-current' : ''} />
+                  <StarIcon size={16} filled={nb.favorite} />
                 </button>}
               </div>
             </Link>
@@ -643,7 +643,7 @@ export default function Library() {
   return (
     <div className="flex min-h-full">
     {sidebar}
-    <main className="flex-1 min-w-0 max-w-6xl mx-auto px-6 pb-28 pt-[max(2rem,env(safe-area-inset-top))]">
+    <main className="flex-1 min-w-0 w-full max-w-[1800px] mx-auto px-6 lg:px-10 pb-28 pt-[max(2rem,env(safe-area-inset-top))]">
       <SignInResult />
       <header className="flex flex-wrap items-center gap-3 mb-6">
         <button

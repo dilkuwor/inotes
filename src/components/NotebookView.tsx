@@ -214,7 +214,7 @@ export default function NotebookView({ notebookId }: { notebookId: string }) {
   const folder = folders.find((f) => f.id === notebook?.folderId);
 
   return (
-    <main className="min-h-full max-w-6xl mx-auto px-6 pb-20 pt-[max(1.5rem,env(safe-area-inset-top))]">
+    <main className="min-h-full w-full max-w-[1800px] mx-auto px-6 lg:px-10 pb-20 pt-[max(1.5rem,env(safe-area-inset-top))]">
       <Link href={folder ? `/?folder=${folder.id}` : '/'} className="inline-flex items-center gap-1.5 text-sm text-blue-600 dark:text-blue-400 mb-4 -ml-1">
         <BackIcon size={18} />
         {folder && <span className="h-2.5 w-2.5 rounded-full" style={{ background: folder.color ?? '#94a3b8' }} />}
@@ -316,7 +316,7 @@ export default function NotebookView({ notebookId }: { notebookId: string }) {
                     ))}
                   </div>
                   <button className={menuItem} onClick={() => db.notebooks.update(notebookId, { favorite: !notebook?.favorite })}>
-                    <StarIcon size={18} className={notebook?.favorite ? 'fill-amber-400 text-amber-500' : ''} />
+                    <StarIcon size={18} filled={notebook?.favorite} className={notebook?.favorite ? 'text-amber-500' : ''} />
                     {notebook?.favorite ? 'Remove from favorites' : 'Add to favorites'}
                   </button>
                   <button className={menuItem} onClick={() => setDialog({ kind: 'folder' })}>

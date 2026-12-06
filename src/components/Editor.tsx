@@ -113,6 +113,8 @@ const GAP = 40;
 const STRIDE = PAGE_H + GAP;
 const ADD_TILE_H = 160;
 const MARGIN = 24;
+/** Touches this soon after the Pencil lifts or hovers are treated as a resting palm. */
+const PALM_WINDOW_MS = 400;
 const MIN_ZOOM = 0.2;
 const MAX_ZOOM = 6;
 const ERASER_R = 12;
@@ -190,6 +192,9 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
   const inertia = useRef(0);
   const actionRef = useRef<Action | null>(null);
   const penDown = useRef(false);
+  /** Palm rejection: when the Pencil last lifted or hovered, and the view before the first finger landed. */
+  const penSeen = useRef(0);
+  const viewBeforeTouch = useRef<View | null>(null);
   const hidden = useRef(new Set<string>());
   const hoverRef = useRef<Pt | null>(null);
   const selRef = useRef<Selection | null>(null);
@@ -1186,8 +1191,30 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
     }, HOLD_MS);
   };
 
+  /**
+   * The Pencil came down while a hand was already on the screen: that touch was a palm.
+   * Forget it, undo whatever it drew or scrolled, and put the page back where it was.
+   */
+  const rejectPalms = () => {
+    const ids = [...pointers.current].filter(([, p]) => p.type === 'touch').map(([id]) => id);
+    if (!ids.length) return;
+    const a = actionRef.current;
+    if (a && ids.includes(a.pid)) cancelAction();
+    for (const id of ids) pointers.current.delete(id);
+    gestureRef.current = null;
+    stopInertia();
+    if (viewBeforeTouch.current) setView(viewBeforeTouch.current);
+    viewBeforeTouch.current = null;
+  };
+
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (e.pointerType === 'touch' && penDown.current) return; // palm rejection
+    if (e.pointerType === 'touch') {
+      // Palm rejection: ignore touches while the Pencil is down, hovering just above
+      // the screen, or was lifted a moment ago (the hand resting between words).
+      if (penDown.current || performance.now() - penSeen.current < PALM_WINDOW_MS) return;
+      if (!touches().length) viewBeforeTouch.current = { ...viewRef.current };
+    }
+    if (e.pointerType === 'pen') rejectPalms();
     if (e.pointerType === 'mouse' && e.button !== 0) return;
     stopInertia();
     commitEditing();
@@ -1224,6 +1251,7 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
     if (!rec) {
       // Hovering (Pencil hover or mouse): show where the ink will land.
       if (e.pointerType !== 'touch') {
+        if (e.pointerType === 'pen') penSeen.current = performance.now();
         hoverRef.current = toWorld(local(e));
         scheduleDraw(false);
       }
@@ -1411,7 +1439,11 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
 
   const onPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!pointers.current.delete(e.pointerId)) return;
-    if (e.pointerType === 'pen') penDown.current = false;
+    if (e.pointerType === 'pen') {
+      penDown.current = false;
+      penSeen.current = performance.now();
+    }
+    if (e.pointerType === 'touch' && !touches().length) viewBeforeTouch.current = null;
     const a = actionRef.current;
     if (a && a.pid === e.pointerId) {
       actionRef.current = null;
@@ -1801,7 +1833,7 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
 
           {/* Floating tool palette */}
           <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 max-w-[calc(100%-1.5rem)]">
-            <div className={`${panel} flex items-center gap-0.5 px-1.5 py-1 overflow-x-auto`}>
+            <div className={`${panel} tool-icons flex items-center gap-0.5 px-1.5 py-1 overflow-x-auto`}>
               {focus && (
                 <>
                   <button className={iconBtn} title="Exit focus mode" onClick={() => setFocus(false)}>

@@ -179,3 +179,9 @@ html[data-design='vivid'] .nb-spine {
   width: 22px;
   background-image: linear-gradient(90deg, rgba(255, 255, 255, 0.25), rgba(255, 255, 255, 0) 60%, rgba(0, 0, 0, 0.12));
 }
+
+/* Vivid: two-tone icons pick up the subject color. */
+html[data-design='vivid'] aside nav svg,
+html[data-design='vivid'] .tool-icons button:not([disabled]) svg {
+  color: var(--accent);
+}
