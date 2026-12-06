@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import type { Page } from '@/lib/db';
-import { PAGE_H, PAGE_W } from '@/lib/ink';
+import { pageH, pageW } from '@/lib/ink';
 import { renderPageCanvas } from '@/lib/files';
 
 /** Rendered preview of a page; re-renders whenever the page changes. */
@@ -23,11 +23,11 @@ export default function PageThumb({
     return () => {
       alive = false;
     };
-  }, [page.id, page.updatedAt, page.template, page.backgroundId, scale]);
+  }, [page.id, page.updatedAt, page.template, page.backgroundId, page.lineGap, page.width, page.height, scale]);
 
   return (
-    <div className={`bg-white overflow-hidden ${className}`} style={{ aspectRatio: `${PAGE_W} / ${PAGE_H}` }}>
-      {url && <img src={url} alt="" className="w-full h-full object-cover" draggable={false} />}
+    <div className={`bg-white overflow-hidden ${className}`} style={{ aspectRatio: `${pageW(page)} / ${pageH(page)}` }}>
+      {url && <img src={url} alt="" className="w-full h-full object-contain" draggable={false} />}
     </div>
   );
 }

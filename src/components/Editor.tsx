@@ -4,27 +4,40 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import Link from 'next/link';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { db, nextZ, uid, type InkTool, type Item, type Page, type Stroke, type Template } from '@/lib/db';
+import { db, nextZ, uid, type InkTool, type Item, type Page, type Point, type Stroke } from '@/lib/db';
 import { History, PageDoc, emptyChange, type HistoryEntry } from '@/lib/pageDoc';
 import {
+  IDENTITY,
   PAGE_H,
   PAGE_W,
   TEXT_LINE,
   TEXT_SIZE,
+  applyXform,
+  drawImageItem,
   drawLiveStroke,
   drawPaper,
   drawStroke,
+  eraseStrokePart,
   hitStroke,
+  pageH,
+  pageW,
   pointInRect,
   rectCenterInLasso,
   strokeBounds,
   strokeInLasso,
-  translateStroke,
   unionRect,
+  xformItem,
+  xformPoint,
+  xformStroke,
   type Rect,
+  type Xform,
 } from '@/lib/ink';
-import { addImageAsset, addPage, getPages } from '@/lib/repo';
+import { recognizeShape } from '@/lib/shapes';
+import { addImageAsset, addPage, copyAsset, getPages } from '@/lib/repo';
 import { exportPagePNG } from '@/lib/files';
+import { onRemoteChange, useSync } from '@/lib/sync';
+import { aiBlocker, convertInk, transcribePage } from '@/lib/ai';
+import { TEMPLATES } from '@/lib/templates';
 import {
   HL_COLORS,
   HL_WIDTHS,
@@ -40,6 +53,8 @@ import {
   BackIcon,
   CloseIcon,
   CopyIcon,
+  CropIcon,
+  CutIcon,
   DownloadIcon,
   EraserIcon,
   FitIcon,
@@ -50,9 +65,13 @@ import {
   LassoIcon,
   MoreIcon,
   PenIcon,
+  PasteIcon,
   PlusIcon,
+  ShapesIcon,
   RedoIcon,
+  RulerIcon,
   SidebarIcon,
+  SparkleIcon,
   TextIcon,
   TrashIcon,
   UndoIcon,
@@ -63,13 +82,28 @@ type Tool = 'pen' | 'highlighter' | 'eraser' | 'lasso' | 'text';
 type View = { x: number; y: number; s: number };
 type Pt = { x: number; y: number };
 type Selection = { pageId: string; strokes: Set<string>; items: Set<string> };
+type Edge = { o: [number, number]; u: [number, number] };
 type Action =
-  | { kind: 'draw'; pid: number; pageId: string; top: number; stroke: Stroke }
-  | { kind: 'erase'; pid: number; removed: Map<string, { doc: PageDoc; stroke: Stroke }> }
+  | {
+      kind: 'draw';
+      pid: number;
+      pageId: string;
+      top: number;
+      stroke: Stroke;
+      /** Where the pen last stopped moving (for "hold to snap to a shape"). */
+      hold?: Pt;
+      snapped?: boolean;
+      /** Ruler edge the stroke follows, in page coordinates. */
+      edge?: Edge;
+    }
+  | { kind: 'erase'; pid: number; removed: Map<string, { doc: PageDoc; stroke: Stroke }>; pieces: Map<string, { doc: PageDoc; orig: Stroke; parts: Stroke[] }> }
   | { kind: 'lasso'; pid: number; pageId: string; top: number; poly: number[][] }
-  | { kind: 'move'; pid: number; start: Pt }
+  | { kind: 'xform'; pid: number; mode: 'move' | 'scale' | 'rotate'; start: Pt; center: Pt }
+  | { kind: 'crop'; pid: number; edge: 'l' | 'r' | 't' | 'b'; start: Pt; orig: Item }
   | { kind: 'tap'; pid: number; start: Pt; at: Pt; target: 'text' | 'add'; pageId?: string; top: number };
-type Gesture = { v: View; a: Pt; d?: number };
+type Gesture = { v: View; a: Pt; d?: number; ruler?: Ruler; ang?: number };
+type Ruler = { x: number; y: number; angle: number };
+type Clip = { strokes: Stroke[]; items: Item[]; pageId: string };
 
 /** Pages are stacked vertically in one "world" coordinate space. */
 const GAP = 40;
@@ -79,7 +113,12 @@ const MARGIN = 24;
 const MIN_ZOOM = 0.2;
 const MAX_ZOOM = 6;
 const ERASER_R = 12;
-const TEMPLATES: Template[] = ['blank', 'lined', 'grid', 'dotted'];
+const RULER_L = 1100;
+const RULER_W = 110;
+const HOLD_MS = 550;
+const GAP_SIZES = [{ v: 32, label: 'Narrow' }, { v: 40, label: 'Medium' }, { v: 52, label: 'Wide' }];
+/** Shared between notebooks while the app is open. */
+let clipboard: Clip | null = null;
 const TOOLS: { id: Tool; label: string; key: string; Icon: (p: { size?: number }) => ReactNode }[] = [
   { id: 'pen', label: 'Pen (P)', key: 'p', Icon: PenIcon },
   { id: 'highlighter', label: 'Highlighter (H)', key: 'h', Icon: HighlighterIcon },
@@ -98,6 +137,7 @@ const inkRadius = (tool: InkTool, width: number) => (tool === 'highlighter' ? wi
 
 export default function Editor({ pageId: startPageId }: { pageId: string }) {
   const settings = useSettings();
+  const sync = useSync();
   // Wrapped so "still loading" (undefined) differs from "no such page" ({ page: undefined }).
   const start = useLiveQuery(async () => ({ page: await db.pages.get(startPageId) }), [startPageId]);
   const notebookId = start?.page?.notebookId;
@@ -108,9 +148,13 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
   );
 
   const [tool, setToolState] = useState<Tool>('pen');
-  const [popover, setPopover] = useState<null | 'ink' | 'more'>(null);
+  const [popover, setPopover] = useState<null | 'ink' | 'more' | 'eraser'>(null);
   const [selection, setSelectionState] = useState<Selection | null>(null);
-  const [dragOffset, setDragOffset] = useState<Pt | null>(null);
+  const [xformState, setXformState] = useState<Xform | null>(null);
+  const [cropping, setCroppingState] = useState<string | null>(null);
+  const [ruler, setRulerState] = useState(false);
+  const [hasClip, setHasClip] = useState(!!clipboard);
+  const [toast, setToast] = useState('');
   const [editing, setEditingState] = useState<Item | null>(null);
   const [current, setCurrent] = useState(0);
   const [focus, setFocus] = useState(false);
@@ -146,7 +190,20 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
   const hidden = useRef(new Set<string>());
   const hoverRef = useRef<Pt | null>(null);
   const selRef = useRef<Selection | null>(null);
-  const dragRef = useRef<Pt | null>(null);
+  /** Live transform of the selection while moving / scaling / rotating it. */
+  const xformRef = useRef<Xform | null>(null);
+  const cropRef = useRef<string | null>(null);
+  /** Item being cropped, with its in-progress geometry. */
+  const cropPreview = useRef<Item | null>(null);
+  const rulerRef = useRef<Ruler | null>(null);
+  const holdTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /** Pieces of strokes cut by the pixel eraser, drawn until the swipe ends. */
+  const tempStrokes = useRef(new Map<string, Stroke[]>());
+  const layout = useRef({ tops: [] as number[], total: 0, maxW: PAGE_W });
+  const isCanvas = useRef(false);
+  const cache = useRef(new Map<string, { c: HTMLCanvasElement; sig: string; scale: number }>());
+  const bitmapGen = useRef(0);
+  const reRender = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const editingRef = useRef<Item | null>(null);
   const currentRef = useRef(0);
   const toolRef = useRef<Tool>('pen');
@@ -155,9 +212,34 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
 
   // ---------- page geometry ----------
 
+  const computeLayout = (list: Page[]) => {
+    const tops: number[] = [];
+    let y = 0;
+    let maxW = PAGE_W;
+    for (const p of list) {
+      tops.push(y);
+      y += pageH(p) + GAP;
+      maxW = Math.max(maxW, pageW(p));
+    }
+    layout.current = { tops, total: y, maxW };
+  };
+
+  /** Index of the page whose slot contains world y (clamped to the list). */
+  const indexAtY = (y: number) => {
+    const { tops } = layout.current;
+    let lo = 0;
+    let hi = tops.length - 1;
+    while (lo < hi) {
+      const m = (lo + hi + 1) >> 1;
+      if (tops[m] <= y) lo = m;
+      else hi = m - 1;
+    }
+    return lo;
+  };
+
   const topOf = (pageId: string) => {
     const i = pagesRef.current.findIndex((p) => p.id === pageId);
-    return i < 0 ? 0 : i * STRIDE;
+    return i < 0 ? 0 : layout.current.tops[i];
   };
 
   const toWorld = (p: Pt): Pt => {
@@ -167,16 +249,18 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
 
   const pageAtWorld = (w: Pt) => {
     const list = pagesRef.current;
-    const i = Math.floor(w.y / STRIDE);
-    if (i < 0 || i >= list.length) return null;
-    const top = i * STRIDE;
-    if (w.y - top > PAGE_H) return null; // in the gap between pages
+    if (!list.length || w.y < 0) return null;
+    const i = indexAtY(w.y);
+    const top = layout.current.tops[i];
+    if (w.y - top > pageH(list[i])) return null; // in the gap between pages
     return { page: list[i], index: i, top, local: { x: w.x, y: w.y - top } };
   };
 
+  const addTileShown = () => !isCanvas.current;
+
   const inAddTile = (w: Pt) => {
-    const top = pagesRef.current.length * STRIDE;
-    return w.y >= top && w.y <= top + ADD_TILE_H && w.x >= 0 && w.x <= PAGE_W;
+    const top = layout.current.total;
+    return addTileShown() && w.y >= top && w.y <= top + ADD_TILE_H && w.x >= 0 && w.x <= PAGE_W;
   };
 
   const visibleRange = () => {
@@ -184,13 +268,13 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
     const v = viewRef.current;
     const y0 = -v.y / v.s;
     const y1 = (sizeRef.current.h - v.y) / v.s;
-    return { first: clamp(Math.floor(y0 / STRIDE), 0, n - 1), last: clamp(Math.floor(y1 / STRIDE), 0, n - 1) };
+    return { first: clamp(indexAtY(y0), 0, n - 1), last: clamp(indexAtY(y1), 0, n - 1) };
   };
 
   const clampView = (v: View): View => {
     const { w, h } = sizeRef.current;
-    const contentH = (pagesRef.current.length * STRIDE + ADD_TILE_H) * v.s;
-    const pw = PAGE_W * v.s;
+    const contentH = (layout.current.total + (addTileShown() ? ADD_TILE_H : 0)) * v.s;
+    const pw = layout.current.maxW * v.s;
     const x = pw <= w ? (w - pw) / 2 : clamp(v.x, w - pw - MARGIN, MARGIN);
     const y = clamp(v.y, Math.min(MARGIN, h - contentH - MARGIN), MARGIN);
     return { s: v.s, x, y };
@@ -203,7 +287,7 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
 
   const scrollToPage = (i: number) => {
     const v = viewRef.current;
-    setView({ ...v, y: MARGIN - i * STRIDE * v.s });
+    setView({ ...v, y: MARGIN - (layout.current.tops[i] ?? 0) * v.s });
   };
 
   /** Scale so the page fills the width. Keeps the scroll position unless jumping to the current page. */
@@ -211,8 +295,8 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
     autoFit.current = true;
     const { w } = sizeRef.current;
     const v = viewRef.current;
-    const s = clamp((w - MARGIN * 2) / PAGE_W, MIN_ZOOM, 2);
-    const y = keepScroll ? (v.y / v.s) * s : MARGIN - currentRef.current * STRIDE * s;
+    const s = clamp((w - MARGIN * 2) / layout.current.maxW, MIN_ZOOM, 2);
+    const y = keepScroll ? (v.y / v.s) * s : MARGIN - (layout.current.tops[currentRef.current] ?? 0) * s;
     setView({ s, x: 0, y });
   };
 
@@ -222,8 +306,13 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
     if (!id || bitmaps.current.has(id)) return;
     bitmaps.current.set(id, null);
     db.assets.get(id).then(async (a) => {
-      if (!a) return;
+      // Bytes not downloaded yet (synced from another device): try again later.
+      if (!a?.blob) {
+        bitmaps.current.delete(id);
+        return;
+      }
       bitmaps.current.set(id, await createImageBitmap(a.blob));
+      bitmapGen.current++;
       scheduleDraw(true);
     });
   };
@@ -270,6 +359,24 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
     ]);
   };
 
+  /** Corners of the selection box (with its live transform), in page coordinates. */
+  const selectionBox = (sel: Selection | null) => {
+    const r = selectionRect(sel);
+    if (!r) return null;
+    const t = xformRef.current ?? IDENTITY;
+    const pad = 10;
+    const corners = [
+      [r.x - pad, r.y - pad],
+      [r.x + r.w + pad, r.y - pad],
+      [r.x + r.w + pad, r.y + r.h + pad],
+      [r.x - pad, r.y + r.h + pad],
+    ].map(([x, y]) => xformPoint(t, x, y));
+    const top = xformPoint(t, r.x + r.w / 2, r.y - pad);
+    const ang = t.rot;
+    const rotHandle: [number, number] = [top[0] + Math.sin(ang) * 44 * t.s, top[1] - Math.cos(ang) * 44 * t.s];
+    return { r, corners, rotHandle, center: { x: r.x + r.w / 2, y: r.y + r.h / 2 } };
+  };
+
   const applyView = (ctx: CanvasRenderingContext2D) => {
     const { dpr } = sizeRef.current;
     const v = viewRef.current;
@@ -294,53 +401,193 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
     ctx.restore();
   };
 
+  /** Paints a page's paper, images and ink (no live selection effects). */
+  const paintPage = (ctx: CanvasRenderingContext2D, p: Page, d: PageDoc | undefined, shadow: boolean) => {
+    const bg = p.backgroundId ? bitmaps.current.get(p.backgroundId) : null;
+    if (!shadow) {
+      // The cached copy is clipped to the page anyway; skip the shadow work.
+      ctx.save();
+      ctx.shadowColor = 'transparent';
+    }
+    drawPaper(ctx, p.template, bg, { w: pageW(p), h: pageH(p), gap: p.lineGap });
+    if (!shadow) ctx.restore();
+    if (!d) return;
+    for (const it of d.items) {
+      const bmp = it.type === 'image' ? bitmaps.current.get(it.data) : null;
+      if (bmp) drawImageItem(ctx, it, bmp);
+    }
+    for (const st of d.strokes) drawStroke(ctx, st);
+  };
+
+  /** Pages are cached as bitmaps at the current zoom so panning doesn't redraw thousands of strokes. */
+  const cachedPage = (p: Page, d: PageDoc) => {
+    const { dpr } = sizeRef.current;
+    const target = viewRef.current.s * dpr;
+    const scale = Math.pow(2, Math.round(Math.log2(target) * 2) / 2);
+    const w = Math.ceil(pageW(p) * scale);
+    const h = Math.ceil(pageH(p) * scale);
+    if (w * h > 24_000_000 || w > 8192 || h > 8192) return null; // too big at this zoom: draw directly
+    const sig = `${d.version}|${p.template}|${p.lineGap}|${p.width}|${p.height}|${p.backgroundId}|${bitmapGen.current}`;
+    const have = cache.current.get(p.id);
+    if (have && have.sig === sig) {
+      if (have.scale === scale) return have;
+      // While zooming, reuse the old bitmap and re-render once the gesture settles.
+      clearTimeout(reRender.current);
+      reRender.current = setTimeout(() => {
+        cache.current.forEach((c) => (c.scale = -1));
+        scheduleDraw(true);
+      }, 180);
+      if (gestureRef.current?.d !== undefined || inertia.current) return have;
+    }
+    const c = have?.c ?? document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext('2d')!;
+    ctx.setTransform(scale, 0, 0, scale, 0, 0);
+    paintPage(ctx, p, d, false);
+    const entry = { c, sig, scale };
+    cache.current.set(p.id, entry);
+    return entry;
+  };
+
   const drawBase = () => {
     const ctx = baseRef.current?.getContext('2d');
     if (!ctx) return;
     applyView(ctx);
     const v = viewRef.current;
-    if (overlayRef.current) overlayRef.current.style.transform = `translate(${v.x}px, ${v.y}px) scale(${v.s})`;
     const list = pagesRef.current;
-    if (!list.length) return;
-    const { first, last } = visibleRange();
+    const { tops, total } = layout.current;
     const sel = selRef.current;
-    const drag = dragRef.current;
+    const t = xformRef.current;
+    const cropId = cropPreview.current?.id;
+    const { first, last } = list.length ? visibleRange() : { first: 0, last: -1 };
     for (let i = first; i <= last; i++) {
       const p = list[i];
-      ctx.save();
-      ctx.translate(0, i * STRIDE);
-      drawPaper(ctx, p.template, p.backgroundId ? bitmaps.current.get(p.backgroundId) : null);
       const d = docs.current.get(p.id);
-      if (d) {
-        const moving = drag && sel?.pageId === p.id ? sel : null;
-        for (const it of d.items) {
+      const temp = tempStrokes.current.get(p.id);
+      const moving = t && sel?.pageId === p.id ? sel : null;
+      const special = moving || temp || (cropId && sel?.pageId === p.id) || (hidden.current.size && d?.strokes.some((s) => hidden.current.has(s.id)));
+      ctx.save();
+      ctx.translate(0, tops[i]);
+      const cached = !special && d ? cachedPage(p, d) : null;
+      if (cached) {
+        ctx.save();
+        ctx.fillStyle = '#fff';
+        ctx.shadowColor = 'rgba(0,0,0,0.18)';
+        ctx.shadowBlur = 16 * v.s;
+        ctx.fillRect(0, 0, pageW(p), pageH(p));
+        ctx.restore();
+        ctx.drawImage(cached.c, 0, 0, pageW(p), pageH(p));
+      } else if (!special || !d) {
+        paintPage(ctx, p, d, true);
+      } else {
+        drawPaper(ctx, p.template, p.backgroundId ? bitmaps.current.get(p.backgroundId) : null, { w: pageW(p), h: pageH(p), gap: p.lineGap });
+        for (const it0 of d.items) {
+          const it = it0.id === cropId ? cropPreview.current! : moving?.items.has(it0.id) ? xformItem(it0, t!) : it0;
           const bmp = it.type === 'image' ? bitmaps.current.get(it.data) : null;
-          if (!bmp) continue;
-          const off = moving?.items.has(it.id) ? drag! : { x: 0, y: 0 };
-          ctx.drawImage(bmp, it.x + off.x, it.y + off.y, it.w, it.h);
+          if (bmp) drawImageItem(ctx, it, bmp);
         }
-        for (const s of d.strokes) {
-          if (hidden.current.has(s.id)) continue;
-          if (moving?.strokes.has(s.id)) {
+        const strokes = temp ? [...d.strokes, ...temp].sort((a, b) => a.z - b.z) : d.strokes;
+        for (const st of strokes) {
+          if (hidden.current.has(st.id)) continue;
+          if (moving?.strokes.has(st.id)) {
             ctx.save();
-            ctx.translate(drag!.x, drag!.y);
-            drawStroke(ctx, s);
+            applyXform(ctx, t!);
+            drawStroke(ctx, st);
             ctx.restore();
-          } else drawStroke(ctx, s);
+          } else drawStroke(ctx, st);
         }
       }
       ctx.restore();
     }
-    if (last === list.length - 1) drawAddTile(ctx, list.length * STRIDE);
+    if (list.length && last === list.length - 1 && addTileShown()) drawAddTile(ctx, total);
+    // Forget cached bitmaps of pages far off screen.
+    for (const id of cache.current.keys()) {
+      const i = list.findIndex((p) => p.id === id);
+      if (i < first - 2 || i > last + 2) cache.current.delete(id);
+    }
+    if (overlayRef.current) overlayRef.current.style.transform = `translate(${v.x}px, ${v.y}px) scale(${v.s})`;
+    if (!list.length) return;
 
     ensureVisibleDocs();
     const centre = (sizeRef.current.h / 2 - v.y) / v.s;
-    const cur = clamp(Math.floor(centre / STRIDE), 0, list.length - 1);
+    const cur = clamp(indexAtY(centre), 0, list.length - 1);
     if (cur !== currentRef.current) {
       currentRef.current = cur;
       setCurrent(cur);
       window.history.replaceState(null, '', `/editor?id=${list[cur].id}`);
     }
+  };
+
+  const rulerCorners = (r: Ruler) => {
+    const c = Math.cos(r.angle);
+    const sn = Math.sin(r.angle);
+    return [
+      [-RULER_L / 2, -RULER_W / 2],
+      [RULER_L / 2, -RULER_W / 2],
+      [RULER_L / 2, RULER_W / 2],
+      [-RULER_L / 2, RULER_W / 2],
+    ].map(([x, y]) => [r.x + x * c - y * sn, r.y + x * sn + y * c]);
+  };
+
+  /** Is world point w on the ruler? */
+  const onRuler = (w: Pt) => {
+    const r = rulerRef.current;
+    if (!r) return false;
+    const dx = w.x - r.x;
+    const dy = w.y - r.y;
+    const along = dx * Math.cos(r.angle) + dy * Math.sin(r.angle);
+    const across = -dx * Math.sin(r.angle) + dy * Math.cos(r.angle);
+    return Math.abs(along) <= RULER_L / 2 && Math.abs(across) <= RULER_W / 2;
+  };
+
+  /** The ruler edge a pen stroke starting at world point w should follow, if close enough. */
+  const rulerEdgeAt = (w: Pt, top: number): Edge | undefined => {
+    const r = rulerRef.current;
+    if (!r) return;
+    const u: [number, number] = [Math.cos(r.angle), Math.sin(r.angle)];
+    const n: [number, number] = [-u[1], u[0]];
+    const dx = w.x - r.x;
+    const dy = w.y - r.y;
+    const along = dx * u[0] + dy * u[1];
+    const across = dx * n[0] + dy * n[1];
+    if (Math.abs(along) > RULER_L / 2 + 40) return;
+    for (const side of [-1, 1]) {
+      if (Math.abs(across - side * (RULER_W / 2)) < 26) {
+        const o: [number, number] = [r.x + n[0] * side * (RULER_W / 2 + 2), r.y + n[1] * side * (RULER_W / 2 + 2) - top];
+        return { o, u };
+      }
+    }
+  };
+
+  const drawRuler = (ctx: CanvasRenderingContext2D, r: Ruler, s: number) => {
+    ctx.save();
+    ctx.translate(r.x, r.y);
+    ctx.rotate(r.angle);
+    ctx.fillStyle = 'rgba(100,116,139,0.28)';
+    ctx.strokeStyle = 'rgba(51,65,85,0.7)';
+    ctx.lineWidth = 1.5 / s;
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.roundRect(-RULER_L / 2, -RULER_W / 2, RULER_L, RULER_W, 8);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    for (let x = -RULER_L / 2 + 20, k = 1; x < RULER_L / 2; x += 20, k++) {
+      const len = k % 5 === 0 ? 22 : 11;
+      ctx.moveTo(x, -RULER_W / 2);
+      ctx.lineTo(x, -RULER_W / 2 + len);
+      ctx.moveTo(x, RULER_W / 2);
+      ctx.lineTo(x, RULER_W / 2 - len);
+    }
+    ctx.stroke();
+    const deg = Math.round((((-r.angle * 180) / Math.PI) % 360 + 360) % 360);
+    ctx.fillStyle = 'rgba(30,41,59,0.85)';
+    ctx.font = `600 ${Math.max(18, 14 / s)}px -apple-system, system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`${deg}°`, 0, 0);
+    ctx.restore();
   };
 
   const drawLive = () => {
@@ -351,6 +598,7 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
     applyView(ctx);
     const s = viewRef.current.s;
     const a = actionRef.current;
+    if (rulerRef.current) drawRuler(ctx, rulerRef.current, s);
     if (a?.kind === 'draw') {
       ctx.save();
       ctx.translate(0, a.top);
@@ -366,13 +614,56 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
       ctx.stroke();
     }
     const sel = selRef.current;
-    const r = selectionRect(sel);
-    if (sel && r) {
-      const off = dragRef.current ?? { x: 0, y: 0 };
+    const crop = cropRef.current;
+    const box = !crop ? selectionBox(sel) : null;
+    if (sel && box) {
       const top = topOf(sel.pageId);
+      ctx.save();
+      ctx.translate(0, top);
       ctx.fillStyle = 'rgba(59,130,246,0.06)';
-      ctx.fillRect(r.x + off.x - 8, r.y + off.y + top - 8, r.w + 16, r.h + 16);
-      ctx.strokeRect(r.x + off.x - 8, r.y + off.y + top - 8, r.w + 16, r.h + 16);
+      ctx.beginPath();
+      box.corners.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+      // Handles: resize (bottom-right) and rotate (above the top edge).
+      ctx.setLineDash([]);
+      const [bx, by] = box.corners[2];
+      const [tx, ty] = xformPoint(xformRef.current ?? IDENTITY, box.r.x + box.r.w / 2, box.r.y - 10);
+      ctx.beginPath();
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(box.rotHandle[0], box.rotHandle[1]);
+      ctx.stroke();
+      ctx.fillStyle = '#fff';
+      ctx.lineWidth = 2 / s;
+      for (const [hx, hy] of [[bx, by], box.rotHandle]) {
+        ctx.beginPath();
+        ctx.arc(hx, hy, 9 / s, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+    if (sel && crop) {
+      const d = docs.current.get(sel.pageId);
+      const it = cropPreview.current ?? d?.items.find((i) => i.id === crop);
+      if (it) {
+        const top = topOf(sel.pageId);
+        ctx.save();
+        ctx.translate(0, top);
+        ctx.setLineDash([]);
+        ctx.strokeStyle = '#3b82f6';
+        ctx.lineWidth = 2 / s;
+        ctx.strokeRect(it.x, it.y, it.w, it.h);
+        ctx.fillStyle = '#3b82f6';
+        const L = Math.min(60, it.w / 3, it.h / 3);
+        const T = 7 / s;
+        ctx.fillRect(it.x - T / 2, it.y + it.h / 2 - L / 2, T, L);
+        ctx.fillRect(it.x + it.w - T / 2, it.y + it.h / 2 - L / 2, T, L);
+        ctx.fillRect(it.x + it.w / 2 - L / 2, it.y - T / 2, L, T);
+        ctx.fillRect(it.x + it.w / 2 - L / 2, it.y + it.h - T / 2, L, T);
+        ctx.restore();
+      }
     }
     // Hover cursor (Apple Pencil hover on supported iPads, or a mouse).
     const hp = hoverRef.current;
@@ -411,7 +702,26 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
   const setSelection = (sel: Selection | null) => {
     selRef.current = sel;
     setSelectionState(sel);
-    scheduleDraw(false);
+    setCropping(null);
+    scheduleDraw(true);
+  };
+
+  const setCropping = (id: string | null) => {
+    cropRef.current = id;
+    cropPreview.current = null;
+    setCroppingState(id);
+    scheduleDraw(true);
+  };
+
+  const setXform = (t: Xform | null) => {
+    xformRef.current = t;
+    // Text boxes are HTML; only re-render React when they are part of the selection.
+    if (selRef.current?.items.size || !t) setXformState(t);
+  };
+
+  const flash = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast((m) => (m === msg ? '' : m)), 3500);
   };
 
   const setEditing = (it: Item | null) => {
@@ -453,6 +763,7 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
 
   const onToolButton = (t: Tool) => {
     if (t === tool && (t === 'pen' || t === 'highlighter')) setPopover((p) => (p === 'ink' ? null : 'ink'));
+    else if (t === tool && t === 'eraser') setPopover((p) => (p === 'eraser' ? null : 'eraser'));
     else {
       setPopover(null);
       setTool(t);
@@ -479,6 +790,7 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
   useEffect(() => {
     if (!pages) return;
     pagesRef.current = pages;
+    computeLayout(pages);
     const ids = new Set(pages.map((p) => p.id));
     for (const id of [...docs.current.keys()]) {
       if (ids.has(id)) continue;
@@ -497,8 +809,32 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
   }, [pages]);
 
   useEffect(() => {
+    isCanvas.current = notebook?.kind === 'canvas';
+    scheduleDraw(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [notebook?.kind]);
+
+  useEffect(() => {
     const subs = unsubs.current;
-    return () => subs.forEach((u) => u());
+    // Another device changed pages we have open: re-read them.
+    const offRemote = onRemoteChange((ids) => {
+      ids.forEach((id) => {
+        if (actionRef.current && 'pageId' in actionRef.current && actionRef.current.pageId === id) return;
+        docs.current.get(id)?.reload();
+      });
+    });
+    const onAssets = () => {
+      for (const [id, b] of [...bitmaps.current]) if (!b) bitmaps.current.delete(id);
+      pagesRef.current.forEach((p) => loadAsset(p.backgroundId));
+      docs.current.forEach((d) => d.items.forEach((it) => it.type === 'image' && loadAsset(it.data)));
+    };
+    window.addEventListener('inotes-assets', onAssets);
+    return () => {
+      subs.forEach((u) => u());
+      offRemote();
+      window.removeEventListener('inotes-assets', onAssets);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // The canvas only exists once the notebook's pages are known (see the early returns below).
@@ -562,6 +898,15 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
         else undo();
       } else if ((e.key === 'Backspace' || e.key === 'Delete') && selRef.current) {
         deleteSelection();
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c' && selRef.current) {
+        e.preventDefault();
+        copySelection();
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'x' && selRef.current) {
+        e.preventDefault();
+        cutSelection();
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'v' && clipboard) {
+        e.preventDefault();
+        paste();
       } else if (!e.metaKey && !e.ctrlKey && !e.altKey) {
         const t = TOOLS.find((x) => x.key === e.key.toLowerCase());
         if (t) setTool(t.id);
@@ -609,17 +954,40 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
   const startGesture = () => {
     const t = touches();
     const v = { ...viewRef.current };
-    if (!t.length) gestureRef.current = null;
-    else if (t.length === 1) {
-      gestureRef.current = { v, a: { x: t[0].x, y: t[0].y } };
+    if (!t.length) {
+      gestureRef.current = null;
+      return;
+    }
+    // Fingers that start on the ruler move / rotate the ruler instead of the page.
+    const prev = gestureRef.current;
+    const ruler = rulerRef.current && (prev?.ruler || onRuler(toWorld(t[0]))) ? { ...rulerRef.current } : undefined;
+    if (t.length === 1) {
+      gestureRef.current = { v, a: { x: t[0].x, y: t[0].y }, ruler };
       panTrack.current = { t: performance.now(), vx: 0, vy: 0, last: { x: t[0].x, y: t[0].y } };
-    } else gestureRef.current = { v, a: mid(t[0], t[1]), d: dist(t[0], t[1]) };
+    } else {
+      gestureRef.current = { v, a: mid(t[0], t[1]), d: dist(t[0], t[1]), ruler, ang: Math.atan2(t[1].y - t[0].y, t[1].x - t[0].x) };
+    }
   };
 
   const moveGesture = () => {
     const g = gestureRef.current;
     const t = touches();
     if (!g || !t.length) return;
+    if (g.ruler) {
+      const s = viewRef.current.s;
+      const anchor = g.d === undefined || t.length < 2 ? t[0] : mid(t[0], t[1]);
+      let angle = g.ruler.angle;
+      if (g.ang !== undefined && t.length >= 2) {
+        angle += Math.atan2(t[1].y - t[0].y, t[1].x - t[0].x) - g.ang;
+        // Snap to multiples of 45° when close.
+        const step = Math.PI / 4;
+        const near = Math.round(angle / step) * step;
+        if (Math.abs(angle - near) < 0.035) angle = near;
+      }
+      rulerRef.current = { x: g.ruler.x + (anchor.x - g.a.x) / s, y: g.ruler.y + (anchor.y - g.a.y) / s, angle };
+      scheduleDraw(false);
+      return;
+    }
     if (g.d === undefined || t.length < 2) {
       const now = performance.now();
       const tr = panTrack.current;
@@ -644,11 +1012,11 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
   const cancelAction = () => {
     const a = actionRef.current;
     actionRef.current = null;
+    clearTimeout(holdTimer.current);
     hidden.current.clear();
-    if (a?.kind === 'move') {
-      dragRef.current = null;
-      setDragOffset(null);
-    }
+    tempStrokes.current.clear();
+    if (a?.kind === 'xform') setXform(null);
+    if (a?.kind === 'crop') cropPreview.current = null;
     scheduleDraw(true);
   };
 
@@ -656,14 +1024,74 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
     const hit = pageAtWorld(w);
     const d = hit && docs.current.get(hit.page.id);
     if (!hit || !d) return;
+    const { x, y } = hit.local;
     let changed = false;
-    for (const s of d.strokes) {
-      if (a.removed.has(s.id) || !hitStroke(s, hit.local.x, hit.local.y, ERASER_R)) continue;
-      a.removed.set(s.id, { doc: d, stroke: s });
-      hidden.current.add(s.id);
-      changed = true;
+    if (getSettings().eraserMode === 'pixel') {
+      for (const st of d.strokes) {
+        if (a.pieces.has(st.id) || hidden.current.has(st.id)) continue;
+        const parts = eraseStrokePart(st, x, y, ERASER_R);
+        if (!parts) continue;
+        a.pieces.set(st.id, { doc: d, orig: st, parts: parts.map((points) => ({ ...st, id: uid(), points })) });
+        hidden.current.add(st.id);
+        changed = true;
+      }
+      for (const entry of a.pieces.values()) {
+        if (entry.doc !== d) continue;
+        const next: Stroke[] = [];
+        for (const part of entry.parts) {
+          const cut = eraseStrokePart(part, x, y, ERASER_R);
+          if (!cut) next.push(part);
+          else {
+            changed = true;
+            next.push(...cut.map((points) => ({ ...part, id: uid(), points })));
+          }
+        }
+        entry.parts = next;
+      }
+      if (changed) {
+        tempStrokes.current.set(
+          hit.page.id,
+          [...a.pieces.values()].filter((e) => e.doc === d).flatMap((e) => e.parts),
+        );
+      }
+    } else {
+      for (const st of d.strokes) {
+        if (a.removed.has(st.id) || !hitStroke(st, x, y, ERASER_R)) continue;
+        a.removed.set(st.id, { doc: d, stroke: st });
+        hidden.current.add(st.id);
+        changed = true;
+      }
     }
     if (changed) scheduleDraw(true);
+  };
+
+  /** Which selection handle (if any) is under page point lp. */
+  const handleAt = (pageId: string, lp: Pt): 'scale' | 'rotate' | 'move' | null => {
+    const sel = selRef.current;
+    if (!sel || sel.pageId !== pageId || cropRef.current) return null;
+    const box = selectionBox(sel);
+    if (!box) return null;
+    const reach = 22 / viewRef.current.s;
+    const [bx, by] = box.corners[2];
+    if (Math.hypot(lp.x - bx, lp.y - by) < reach) return 'scale';
+    if (Math.hypot(lp.x - box.rotHandle[0], lp.y - box.rotHandle[1]) < reach) return 'rotate';
+    if (pointInRect(lp.x, lp.y, box.r, 12)) return 'move';
+    return null;
+  };
+
+  const cropEdgeAt = (pageId: string, lp: Pt): 'l' | 'r' | 't' | 'b' | null => {
+    const sel = selRef.current;
+    const id = cropRef.current;
+    const it = id && sel?.pageId === pageId ? docs.current.get(pageId)?.items.find((i) => i.id === id) : null;
+    if (!it) return null;
+    const reach = 26 / viewRef.current.s;
+    const inY = lp.y > it.y - reach && lp.y < it.y + it.h + reach;
+    const inX = lp.x > it.x - reach && lp.x < it.x + it.w + reach;
+    if (inY && Math.abs(lp.x - it.x) < reach) return 'l';
+    if (inY && Math.abs(lp.x - (it.x + it.w)) < reach) return 'r';
+    if (inX && Math.abs(lp.y - it.y) < reach) return 't';
+    if (inX && Math.abs(lp.y - (it.y + it.h)) < reach) return 'b';
+    return null;
   };
 
   const startAction = (e: React.PointerEvent, w: Pt) => {
@@ -674,15 +1102,33 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
       return;
     }
     const { page, top, local: lp } = hit;
+    // Selection handles work whatever tool is active.
+    const crop = cropEdgeAt(page.id, lp);
+    if (crop) {
+      const it = docs.current.get(page.id)!.items.find((i) => i.id === cropRef.current)!;
+      actionRef.current = { kind: 'crop', pid, edge: crop, start: lp, orig: it };
+      return;
+    }
+    const handle = tool === 'lasso' || selRef.current ? handleAt(page.id, lp) : null;
+    if (handle) {
+      const box = selectionBox(selRef.current)!;
+      actionRef.current = { kind: 'xform', pid, mode: handle, start: lp, center: box.center };
+      setXform({ ...IDENTITY, cx: box.center.x, cy: box.center.y });
+      return;
+    }
     switch (tool) {
       case 'pen':
       case 'highlighter': {
         const ink = settings[tool];
+        const edge = rulerEdgeAt(w, top);
+        const p0 = edge ? project(edge, lp) : lp;
         actionRef.current = {
           kind: 'draw',
           pid,
           pageId: page.id,
           top,
+          edge,
+          hold: lp,
           stroke: {
             id: uid(),
             pageId: page.id,
@@ -690,28 +1136,22 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
             tool,
             color: ink.color,
             width: ink.width,
-            points: [[lp.x, lp.y, pressureOf(e)]],
+            points: [[p0.x, p0.y, pressureOf(e)]],
             simulate: e.pointerType !== 'pen',
           },
         };
+        armHold();
         break;
       }
       case 'eraser': {
-        const a: Action = { kind: 'erase', pid, removed: new Map() };
+        const a: Action = { kind: 'erase', pid, removed: new Map(), pieces: new Map() };
         actionRef.current = a;
         eraseAt(a, w);
         break;
       }
       case 'lasso': {
-        const sel = selRef.current;
-        const r = sel?.pageId === page.id ? selectionRect(sel) : null;
-        if (r && pointInRect(lp.x, lp.y, r, 12)) {
-          actionRef.current = { kind: 'move', pid, start: w };
-          dragRef.current = { x: 0, y: 0 };
-        } else {
-          setSelection(null);
-          actionRef.current = { kind: 'lasso', pid, pageId: page.id, top, poly: [[lp.x, lp.y]] };
-        }
+        setSelection(null);
+        actionRef.current = { kind: 'lasso', pid, pageId: page.id, top, poly: [[lp.x, lp.y]] };
         break;
       }
       case 'text':
@@ -719,6 +1159,28 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
         break;
     }
     scheduleDraw(false);
+  };
+
+  const project = (edge: Edge, p: Pt): Pt => {
+    const t = (p.x - edge.o[0]) * edge.u[0] + (p.y - edge.o[1]) * edge.u[1];
+    return { x: edge.o[0] + t * edge.u[0], y: edge.o[1] + t * edge.u[1] };
+  };
+
+  /** Starts the "hold still to snap to a shape" timer. */
+  const armHold = () => {
+    clearTimeout(holdTimer.current);
+    if (!getSettings().shapeSnap) return;
+    holdTimer.current = setTimeout(() => {
+      const a = actionRef.current;
+      if (a?.kind !== 'draw' || a.snapped || a.edge) return;
+      const shape = recognizeShape(a.stroke.points);
+      if (!shape) return;
+      a.snapped = true;
+      a.stroke.points = shape.points;
+      a.stroke.simulate = false;
+      navigator.vibrate?.(8);
+      scheduleDraw(false);
+    }, HOLD_MS);
   };
 
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -736,6 +1198,10 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
     pointers.current.set(e.pointerId, { ...p, type: e.pointerType });
     hoverRef.current = null;
 
+    if (e.pointerType === 'touch' && rulerRef.current && onRuler(toWorld(p)) && !actionRef.current) {
+      startGesture();
+      return;
+    }
     if (e.pointerType === 'touch') {
       const fingerCanAct = (settings.fingerDraw || tool === 'text') && touches().length === 1 && !actionRef.current;
       if (!fingerCanAct) {
@@ -772,16 +1238,64 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
     const coalesced = native.getCoalescedEvents?.() ?? [];
     for (const ev of coalesced.length ? coalesced : [native]) {
       const w = toWorld(local(ev));
-      if (a.kind === 'draw') a.stroke.points.push([w.x, w.y - a.top, pressureOf(ev)]);
-      else if (a.kind === 'erase') eraseAt(a, w);
+      if (a.kind === 'draw') {
+        if (a.snapped) continue;
+        const p = { x: w.x, y: w.y - a.top };
+        const q = a.edge ? project(a.edge, p) : p;
+        a.stroke.points.push([q.x, q.y, pressureOf(ev)]);
+        // Moving more than a little restarts the hold timer.
+        if (a.hold && Math.hypot(p.x - a.hold.x, p.y - a.hold.y) > 4 / viewRef.current.s) {
+          a.hold = p;
+          armHold();
+        }
+      } else if (a.kind === 'erase') eraseAt(a, w);
       else if (a.kind === 'lasso') a.poly.push([w.x, w.y - a.top]);
-      else if (a.kind === 'move') dragRef.current = { x: w.x - a.start.x, y: w.y - a.start.y };
-      else if (a.kind === 'tap') a.at = w;
+      else if (a.kind === 'xform') {
+        const sel = selRef.current;
+        if (!sel) continue;
+        const p = { x: w.x, y: w.y - topOf(sel.pageId) };
+        const c = a.center;
+        const base = { ...IDENTITY, cx: c.x, cy: c.y };
+        if (a.mode === 'move') setXform({ ...base, dx: p.x - a.start.x, dy: p.y - a.start.y });
+        else if (a.mode === 'scale') {
+          const s0 = Math.hypot(a.start.x - c.x, a.start.y - c.y) || 1;
+          setXform({ ...base, s: clamp(Math.hypot(p.x - c.x, p.y - c.y) / s0, 0.1, 10) });
+        } else {
+          let rot = Math.atan2(p.y - c.y, p.x - c.x) - Math.atan2(a.start.y - c.y, a.start.x - c.x);
+          const step = Math.PI / 12;
+          const near = Math.round(rot / step) * step;
+          if (Math.abs(rot - near) < 0.05) rot = near;
+          setXform({ ...base, rot });
+        }
+      } else if (a.kind === 'crop') {
+        const sel = selRef.current;
+        if (sel) cropPreview.current = cropItem(a.orig, a.edge, w.x - a.start.x, w.y - topOf(sel.pageId) - a.start.y);
+      } else if (a.kind === 'tap') a.at = w;
     }
-    if (a.kind === 'move') {
-      if (selRef.current?.items.size) setDragOffset(dragRef.current);
-      scheduleDraw(true);
-    } else if (a.kind !== 'erase') scheduleDraw(false);
+    if (a.kind === 'xform' || a.kind === 'crop') scheduleDraw(true);
+    else if (a.kind !== 'erase') scheduleDraw(false);
+  };
+
+  /** Crops an image by dragging one edge by (dx, dy) page units. */
+  const cropItem = (it: Item, edge: 'l' | 'r' | 't' | 'b', dx: number, dy: number): Item => {
+    const c = it.crop ?? { x: 0, y: 0, w: 1, h: 1 };
+    const fullW = it.w / c.w;
+    const fullH = it.h / c.h;
+    const left = it.x - c.x * fullW;
+    const topEdge = it.y - c.y * fullH;
+    const MIN = 24;
+    let { x, y, w, h } = it;
+    if (edge === 'l') {
+      const nx = clamp(it.x + dx, left, it.x + it.w - MIN);
+      w = it.x + it.w - nx;
+      x = nx;
+    } else if (edge === 'r') w = clamp(it.w + dx, MIN, left + fullW - it.x);
+    else if (edge === 't') {
+      const ny = clamp(it.y + dy, topEdge, it.y + it.h - MIN);
+      h = it.y + it.h - ny;
+      y = ny;
+    } else h = clamp(it.h + dy, MIN, topEdge + fullH - it.y);
+    return { ...it, x, y, w, h, crop: { x: (x - left) / fullW, y: (y - topEdge) / fullH, w: w / fullW, h: h / fullH } };
   };
 
   const addNewPage = async (scroll: boolean) => {
@@ -794,6 +1308,7 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
   const finishTap = (pageId: string, lp: Pt) => {
     const d = docs.current.get(pageId);
     if (!d) return;
+    const pw = pageW(pagesRef.current.find((p) => p.id === pageId) ?? {});
     const hit = [...d.items].reverse().find((it) => it.type === 'text' && pointInRect(lp.x, lp.y, it, 8));
     const item: Item = hit
       ? { ...hit }
@@ -804,7 +1319,7 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
           type: 'text',
           x: lp.x,
           y: lp.y - (TEXT_SIZE * TEXT_LINE) / 2,
-          w: Math.max(200, Math.min(560, PAGE_W - lp.x - 24)),
+          w: Math.max(200, Math.min(560, pw - lp.x - 24)),
           h: TEXT_SIZE * TEXT_LINE,
           data: '',
         };
@@ -814,6 +1329,7 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
   };
 
   const finishAction = (a: Action) => {
+    clearTimeout(holdTimer.current);
     switch (a.kind) {
       case 'draw': {
         const stroke = { ...a.stroke, points: a.stroke.points.slice() };
@@ -821,17 +1337,30 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
         const d = docs.current.get(a.pageId);
         if (d) commit(d);
         else ensureDoc(a.pageId).then(commit);
-        // Writing near the bottom of the last page adds the next page automatically.
         const list = pagesRef.current;
+        const page = list.find((p) => p.id === a.pageId);
         const b = strokeBounds(stroke);
-        if (list.at(-1)?.id === a.pageId && b.y + b.h > PAGE_H * 0.85) addNewPage(false);
+        if (page && isCanvas.current) {
+          // Canvas notebooks grow downwards as you write near the bottom.
+          if (b.y + b.h > pageH(page) - 320) db.pages.update(page.id, { height: pageH(page) + PAGE_H / 2, updatedAt: Date.now() });
+        } else if (page && list.at(-1)?.id === a.pageId && b.y + b.h > pageH(page) * 0.85) {
+          // Writing near the bottom of the last page adds the next page automatically.
+          addNewPage(false);
+        }
         break;
       }
       case 'erase': {
-        const byDoc = new Map<PageDoc, Stroke[]>();
-        for (const { doc, stroke } of a.removed.values()) byDoc.set(doc, [...(byDoc.get(doc) ?? []), stroke]);
+        const byDoc = new Map<PageDoc, ReturnType<typeof emptyChange>>();
+        const get = (doc: PageDoc) => byDoc.get(doc) ?? byDoc.set(doc, emptyChange()).get(doc)!;
+        for (const { doc, stroke } of a.removed.values()) get(doc).strokesBefore.push(stroke);
+        for (const { doc, orig, parts } of a.pieces.values()) {
+          const c = get(doc);
+          c.strokesBefore.push(orig);
+          c.strokesAfter.push(...parts);
+        }
         hidden.current.clear();
-        applyHistory([...byDoc].map(([doc, strokes]) => ({ doc, change: { ...emptyChange(), strokesBefore: strokes } })));
+        tempStrokes.current.clear();
+        applyHistory([...byDoc].map(([doc, change]) => ({ doc, change })));
         break;
       }
       case 'lasso': {
@@ -842,27 +1371,30 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
         setSelection(strokes.size || items.size ? { pageId: a.pageId, strokes, items } : null);
         break;
       }
-      case 'move': {
-        const off = dragRef.current ?? { x: 0, y: 0 };
-        dragRef.current = null;
-        setDragOffset(null);
+      case 'xform': {
+        const t = xformRef.current;
+        setXform(null);
         const sel = selRef.current;
         const d = sel && docs.current.get(sel.pageId);
-        if (sel && d && Math.abs(off.x) + Math.abs(off.y) > 0.5) {
+        const noop = !t || (Math.abs(t.dx) + Math.abs(t.dy) < 0.5 && Math.abs(t.s - 1) < 0.005 && Math.abs(t.rot) < 0.002);
+        if (sel && d && !noop) {
           const sb = d.strokes.filter((s) => sel.strokes.has(s.id));
           const ib = d.items.filter((i) => sel.items.has(i.id));
           applyHistory([
             {
               doc: d,
-              change: {
-                strokesBefore: sb,
-                strokesAfter: sb.map((s) => translateStroke(s, off.x, off.y)),
-                itemsBefore: ib,
-                itemsAfter: ib.map((i) => ({ ...i, x: i.x + off.x, y: i.y + off.y })),
-              },
+              change: { strokesBefore: sb, strokesAfter: sb.map((s) => xformStroke(s, t!)), itemsBefore: ib, itemsAfter: ib.map((i) => xformItem(i, t!)) },
             },
           ]);
         }
+        break;
+      }
+      case 'crop': {
+        const next = cropPreview.current;
+        cropPreview.current = null;
+        const sel = selRef.current;
+        const d = sel && docs.current.get(sel.pageId);
+        if (d && next) applyHistory([{ doc: d, change: { ...emptyChange(), itemsBefore: [a.orig], itemsAfter: [next] } }]);
         break;
       }
       case 'tap':
@@ -881,6 +1413,7 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
     if (a && a.pid === e.pointerId) {
       actionRef.current = null;
       const cancelled = e.type === 'pointercancel' && a.kind !== 'draw' && a.kind !== 'erase';
+      clearTimeout(holdTimer.current);
       if (cancelled) {
         actionRef.current = a;
         cancelAction();
@@ -914,18 +1447,129 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
     setSelection(null);
   };
 
-  const duplicateSelection = () => {
+  const selected = () => {
     const sel = selRef.current;
     const d = sel && docs.current.get(sel.pageId);
-    if (!sel || !d) return;
-    const strokes = d.strokes
-      .filter((s) => sel.strokes.has(s.id))
-      .map((s) => ({ ...translateStroke(s, 24, 24), id: uid(), z: nextZ() }));
-    const items = d.items
-      .filter((i) => sel.items.has(i.id))
-      .map((i) => ({ ...i, id: uid(), z: nextZ(), x: i.x + 24, y: i.y + 24 }));
-    applyHistory([{ doc: d, change: { ...emptyChange(), strokesAfter: strokes, itemsAfter: items } }]);
-    setSelection({ pageId: sel.pageId, strokes: new Set(strokes.map((s) => s.id)), items: new Set(items.map((i) => i.id)) });
+    if (!sel || !d) return null;
+    return { sel, d, strokes: d.strokes.filter((s) => sel.strokes.has(s.id)), items: d.items.filter((i) => sel.items.has(i.id)) };
+  };
+
+  /** Adds copies of strokes / items to a page (images get their own copy of the picture). */
+  const placeCopies = async (pageId: string, strokes: Stroke[], items: Item[], dx: number, dy: number) => {
+    const d = await ensureDoc(pageId);
+    const t = { ...IDENTITY, dx, dy };
+    const ns = strokes.map((s) => ({ ...xformStroke(s, t), width: s.width, id: uid(), pageId, z: nextZ() }));
+    const ni: Item[] = [];
+    for (const i of items) ni.push({ ...xformItem(i, t), id: uid(), pageId, z: nextZ(), data: i.type === 'image' ? await copyAsset(i.data) : i.data });
+    applyHistory([{ doc: d, change: { ...emptyChange(), strokesAfter: ns, itemsAfter: ni } }]);
+    setToolState('lasso');
+    setSelection({ pageId, strokes: new Set(ns.map((s) => s.id)), items: new Set(ni.map((i) => i.id)) });
+  };
+
+  const duplicateSelection = () => {
+    const s = selected();
+    if (s) placeCopies(s.sel.pageId, s.strokes, s.items, 24, 24);
+  };
+
+  const copySelection = () => {
+    const s = selected();
+    if (!s) return;
+    clipboard = { strokes: s.strokes, items: s.items, pageId: s.sel.pageId };
+    setHasClip(true);
+    flash('Copied');
+  };
+
+  const cutSelection = () => {
+    copySelection();
+    deleteSelection();
+  };
+
+  /** Pastes into the page in view: in the same spot (nudged) on the source page, else centred in view. */
+  const paste = () => {
+    const clip = clipboard;
+    const page = pagesRef.current[currentRef.current];
+    if (!clip || !page) return;
+    const r = unionRect([...clip.strokes.map(strokeBounds), ...clip.items]);
+    if (!r) return;
+    let dx = 24;
+    let dy = 24;
+    if (page.id !== clip.pageId) {
+      const { w: vw, h: vh } = sizeRef.current;
+      const c = toWorld({ x: vw / 2, y: vh / 2 });
+      const top = layout.current.tops[currentRef.current] ?? 0;
+      const cx = clamp(c.x, r.w / 2, pageW(page) - r.w / 2);
+      const cy = clamp(c.y - top, r.h / 2, pageH(page) - r.h / 2);
+      dx = cx - (r.x + r.w / 2);
+      dy = cy - (r.y + r.h / 2);
+    }
+    placeCopies(page.id, clip.strokes, clip.items, dx, dy);
+  };
+
+  /** Lassoed handwriting → a typed text box (AI). */
+  const convertSelection = async () => {
+    const s = selected();
+    if (!s || !s.strokes.length) return;
+    const blocked = aiBlocker();
+    if (blocked) return flash(blocked);
+    const r = unionRect(s.strokes.map(strokeBounds))!;
+    const scale = Math.min(2, 1600 / Math.max(r.w, r.h));
+    const c = document.createElement('canvas');
+    c.width = Math.ceil((r.w + 40) * scale);
+    c.height = Math.ceil((r.h + 40) * scale);
+    const ctx = c.getContext('2d')!;
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.scale(scale, scale);
+    ctx.translate(20 - r.x, 20 - r.y);
+    for (const st of s.strokes) drawStroke(ctx, { ...st, color: st.tool === 'highlighter' ? st.color : '#111827' });
+    flash('Converting handwriting…');
+    try {
+      const text = await convertInk(c);
+      if (!text) return flash('No text found in the selection.');
+      const lines = text.split('\n').length;
+      const item: Item = {
+        id: uid(),
+        pageId: s.sel.pageId,
+        z: nextZ(),
+        type: 'text',
+        x: r.x,
+        y: r.y,
+        w: Math.max(200, r.w),
+        h: Math.max(lines, 1) * TEXT_SIZE * TEXT_LINE,
+        data: text,
+      };
+      applyHistory([{ doc: s.d, change: { ...emptyChange(), strokesBefore: s.strokes, itemsAfter: [item] } }]);
+      setSelection(null);
+      setToast('');
+    } catch (err) {
+      flash(err instanceof Error ? err.message : 'Conversion failed');
+    }
+  };
+
+  const readPage = async () => {
+    const page = pagesRef.current[currentRef.current];
+    if (!page) return;
+    const blocked = aiBlocker();
+    if (blocked) return flash(blocked);
+    flash('Reading handwriting…');
+    try {
+      await docs.current.get(page.id)?.saving;
+      const text = await transcribePage(page.id);
+      flash(text ? 'Handwriting saved for search.' : 'No handwriting found on this page.');
+    } catch (err) {
+      flash(err instanceof Error ? err.message : 'Reading failed');
+    }
+  };
+
+  const toggleRuler = () => {
+    if (rulerRef.current) rulerRef.current = null;
+    else {
+      const { w: vw, h: vh } = sizeRef.current;
+      const c = toWorld({ x: vw / 2, y: vh / 2 });
+      rulerRef.current = { x: c.x, y: c.y, angle: -Math.PI / 12 };
+    }
+    setRulerState(!!rulerRef.current);
+    scheduleDraw(false);
   };
 
   const recolorSelection = (color: string) => {
@@ -959,14 +1603,14 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
     const h = (w * asset.height) / asset.width;
     const { w: vw, h: vh } = sizeRef.current;
     const c = toWorld({ x: vw / 2, y: vh / 2 });
-    const top = currentRef.current * STRIDE;
+    const top = layout.current.tops[currentRef.current] ?? 0;
     const item: Item = {
       id: uid(),
       pageId: page.id,
       z: nextZ(),
       type: 'image',
-      x: clamp(c.x - w / 2, 0, PAGE_W - w),
-      y: clamp(c.y - top - h / 2, 0, PAGE_H - h),
+      x: clamp(c.x - w / 2, 0, pageW(page) - w),
+      y: clamp(c.y - top - h / 2, 0, pageH(page) - h),
       w,
       h,
       data: asset.id,
@@ -995,12 +1639,18 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
   const ink = isInk ? settings[tool] : settings.pen;
   const widths = tool === 'highlighter' ? HL_WIDTHS : PEN_WIDTHS;
   const colors = tool === 'highlighter' ? HL_COLORS : PEN_COLORS;
+  const tops = layout.current.tops;
   const textItems = list.flatMap((p, i) =>
     (docs.current.get(p.id)?.items ?? [])
       .filter((it) => it.type === 'text' && it.id !== editing?.id)
-      .map((it) => ({ it, top: i * STRIDE })),
+      .map((it) => ({ it: xformState && selection?.items.has(it.id) ? xformItem(it, xformState) : it, top: tops[i] ?? 0 })),
   );
-  const editingTop = editing ? Math.max(0, list.findIndex((p) => p.id === editing.pageId)) * STRIDE : 0;
+  const editingTop = editing ? (tops[Math.max(0, list.findIndex((p) => p.id === editing.pageId))] ?? 0) : 0;
+  const sel1 = selection && selection.items.size === 1 && !selection.strokes.size ? docs.current.get(selection.pageId)?.items.find((i) => selection.items.has(i.id)) : undefined;
+  const canCrop = sel1?.type === 'image' && !sel1.rot;
+  const canConvert = !!selection?.strokes.size && sync.ai;
+  const isCanvasNb = notebook?.kind === 'canvas';
+  const landscape = !!currentPage && pageW(currentPage) > PAGE_W;
 
   const iconBtn =
     'h-10 w-10 shrink-0 rounded-xl grid place-items-center text-slate-700 dark:text-slate-200 hover:bg-black/5 dark:hover:bg-white/10 active:scale-95 transition disabled:opacity-30 disabled:pointer-events-none';
@@ -1086,16 +1736,15 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
             }}
             onContextMenu={(e) => e.preventDefault()}
           />
-          <div ref={overlayRef} className="absolute left-0 top-0 origin-top-left pointer-events-none" style={{ width: PAGE_W }}>
+          <div ref={overlayRef} className="absolute left-0 top-0 origin-top-left pointer-events-none" style={{ width: layout.current.maxW }}>
             {textItems.map(({ it, top }) => {
-              const off = dragOffset && selection?.items.has(it.id) ? dragOffset : null;
               return (
                 <div
                   key={it.id}
                   className="absolute whitespace-pre-wrap break-words text-gray-900"
                   style={{
-                    left: it.x + (off?.x ?? 0),
-                    top: top + it.y + (off?.y ?? 0),
+                    left: it.x,
+                    top: top + it.y,
                     width: it.w,
                     fontSize: TEXT_SIZE,
                     lineHeight: TEXT_LINE,
@@ -1151,6 +1800,14 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
                   <Icon size={21} />
                 </button>
               ))}
+              <button title="Ruler (move and rotate it with your fingers)" className={`${iconBtn} ${ruler ? activeBtn : ''}`} onClick={toggleRuler}>
+                <RulerIcon size={21} />
+              </button>
+              {hasClip && (
+                <button title="Paste (⌘V)" className={iconBtn} onClick={paste}>
+                  <PasteIcon size={21} />
+                </button>
+              )}
               {isInk && (
                 <>
                   {sep}
@@ -1236,26 +1893,99 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
             )}
           </div>
 
+          {popover === 'eraser' && tool === 'eraser' && (
+            <div className={`${panel} absolute top-16 left-1/2 -translate-x-1/2 z-30 w-72 p-3 text-sm`}>
+              <div className="text-xs uppercase tracking-wide text-slate-500 px-1 pb-2">Eraser</div>
+              {(
+                [
+                  ['stroke', 'Stroke eraser', 'Removes whole strokes you touch'],
+                  ['pixel', 'Pixel eraser', 'Removes only the ink under the eraser'],
+                ] as const
+              ).map(([m, label, hint]) => (
+                <button
+                  key={m}
+                  className={`flex w-full flex-col items-start rounded-lg px-2 py-2 text-left ${settings.eraserMode === m ? 'bg-blue-500/15 text-blue-600 dark:text-blue-400' : 'hover:bg-black/5 dark:hover:bg-white/10'}`}
+                  onClick={() => {
+                    setSettings({ eraserMode: m });
+                    setPopover(null);
+                  }}
+                >
+                  <span className="font-medium">{label}</span>
+                  <span className="text-xs text-slate-500">{hint}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
           {popover === 'more' && (
             <div className={`${panel} absolute right-3 top-3 z-30 w-72 p-3 space-y-1 text-sm`}>
               <div className="text-xs uppercase tracking-wide text-slate-500 px-2 pt-1 pb-2">Paper for this page</div>
               <div className="grid grid-cols-4 gap-1.5 px-1 pb-2">
                 {TEMPLATES.map((t) => (
                   <button
-                    key={t}
-                    className={`rounded-lg py-2 capitalize text-xs ring-1 ring-black/10 dark:ring-white/15 ${currentPage?.template === t ? 'bg-blue-500/15 text-blue-600 ring-blue-500' : ''}`}
-                    onClick={() => currentPage && db.pages.update(currentPage.id, { template: t, updatedAt: Date.now() })}
+                    key={t.id}
+                    className={`rounded-lg px-1 py-2 text-xs leading-tight ring-1 ring-black/10 dark:ring-white/15 ${currentPage?.template === t.id ? 'bg-blue-500/15 text-blue-600 ring-blue-500' : ''}`}
+                    onClick={() => currentPage && db.pages.update(currentPage.id, { template: t.id, updatedAt: Date.now() })}
                   >
-                    {t}
+                    {t.label}
                   </button>
                 ))}
               </div>
+              <div className="flex items-center gap-1.5 px-1 pb-2">
+                <span className="text-xs text-slate-500 w-16">Spacing</span>
+                {GAP_SIZES.map((g) => (
+                  <button
+                    key={g.v}
+                    className={`flex-1 rounded-lg py-1.5 text-xs ring-1 ring-black/10 dark:ring-white/15 ${(currentPage?.lineGap ?? 40) === g.v ? 'bg-blue-500/15 text-blue-600 ring-blue-500' : ''}`}
+                    onClick={() => currentPage && db.pages.update(currentPage.id, { lineGap: g.v, updatedAt: Date.now() })}
+                  >
+                    {g.label}
+                  </button>
+                ))}
+              </div>
+              {!isCanvasNb && (
+                <div className="flex items-center gap-1.5 px-1 pb-2">
+                  <span className="text-xs text-slate-500 w-16">Page</span>
+                  {(['portrait', 'landscape'] as const).map((o) => (
+                    <button
+                      key={o}
+                      className={`flex-1 rounded-lg py-1.5 text-xs capitalize ring-1 ring-black/10 dark:ring-white/15 ${(o === 'landscape') === landscape ? 'bg-blue-500/15 text-blue-600 ring-blue-500' : ''}`}
+                      onClick={() =>
+                        currentPage &&
+                        db.pages.update(currentPage.id, {
+                          width: o === 'landscape' ? PAGE_H : undefined,
+                          height: o === 'landscape' ? PAGE_W : undefined,
+                          updatedAt: Date.now(),
+                        })
+                      }
+                    >
+                      {o}
+                    </button>
+                  ))}
+                </div>
+              )}
               <MenuRow icon={<ImageIcon size={18} />} onClick={() => fileRef.current?.click()}>
                 Insert image
               </MenuRow>
               <MenuRow icon={<FitIcon size={18} />} onClick={() => { fitWidth(); setPopover(null); }}>
                 Fit page to width
               </MenuRow>
+              {sync.ai && (
+                <MenuRow
+                  icon={<SparkleIcon size={18} />}
+                  onClick={() => {
+                    setPopover(null);
+                    readPage();
+                  }}
+                >
+                  Read handwriting (for search)
+                </MenuRow>
+              )}
+              <label className="flex items-center gap-3 px-2 py-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/10">
+                <ShapesIcon size={18} />
+                <span className="flex-1">Snap to shapes when you hold</span>
+                <input type="checkbox" checked={settings.shapeSnap} onChange={(e) => setSettings({ shapeSnap: e.target.checked })} />
+              </label>
               <MenuRow
                 icon={<DownloadIcon size={18} />}
                 onClick={() => {
@@ -1281,13 +2011,33 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
                 </button>
               ))}
               {sep}
+              <button className={iconBtn} title="Cut (⌘X)" onClick={cutSelection}>
+                <CutIcon />
+              </button>
+              <button className={iconBtn} title="Copy (⌘C)" onClick={copySelection}>
+                <PasteIcon />
+              </button>
               <button className={iconBtn} title="Duplicate" onClick={duplicateSelection}>
                 <CopyIcon />
               </button>
+              {canCrop && (
+                <button className={`${iconBtn} ${cropping ? activeBtn : ''}`} title="Crop image (drag the edges)" onClick={() => setCropping(cropping ? null : sel1!.id)}>
+                  <CropIcon />
+                </button>
+              )}
+              {canConvert && (
+                <button className={iconBtn} title="Convert handwriting to text" onClick={convertSelection}>
+                  <TextIcon />
+                </button>
+              )}
               <button className={`${iconBtn} text-red-600 dark:text-red-400`} title="Delete" onClick={deleteSelection}>
                 <TrashIcon />
               </button>
             </div>
+          )}
+
+          {toast && (
+            <div className="absolute bottom-24 left-1/2 -translate-x-1/2 z-30 rounded-xl bg-slate-900/90 text-white text-sm px-4 py-2 shadow-lg">{toast}</div>
           )}
 
           {focus && list.length > 0 && (

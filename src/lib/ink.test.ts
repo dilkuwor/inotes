@@ -79,3 +79,43 @@ describe('ink geometry', () => {
     }
   });
 });
+
+import { eraseStrokePart, xformItem, xformStroke } from './ink';
+
+describe('pixel eraser', () => {
+  const s = { id: 's', pageId: 'p', z: 1, tool: 'pen' as const, color: '#000', width: 2, points: [[0, 0, 0.5], [200, 0, 0.5]] as [number, number, number][] };
+
+  it('splits a stroke where the eraser crosses it', () => {
+    const pieces = eraseStrokePart(s, 100, 0, 10)!;
+    expect(pieces).toHaveLength(2);
+    expect(pieces[0].at(-1)![0]).toBeLessThan(92);
+    expect(pieces[1][0][0]).toBeGreaterThan(108);
+  });
+
+  it('returns null when the eraser misses', () => {
+    expect(eraseStrokePart(s, 100, 50, 10)).toBeNull();
+  });
+
+  it('removes the whole stroke when fully covered', () => {
+    const dot = { ...s, points: [[0, 0, 0.5], [4, 0, 0.5]] as [number, number, number][] };
+    expect(eraseStrokePart(dot, 2, 0, 12)).toEqual([]);
+  });
+});
+
+describe('selection transforms', () => {
+  it('scales and rotates strokes around a centre', () => {
+    const st = { id: 's', pageId: 'p', z: 1, tool: 'pen' as const, color: '#000', width: 2, points: [[110, 100, 0.5]] as [number, number, number][] };
+    const out = xformStroke(st, { dx: 0, dy: 0, s: 2, rot: Math.PI / 2, cx: 100, cy: 100 });
+    expect(out.points[0][0]).toBeCloseTo(100);
+    expect(out.points[0][1]).toBeCloseTo(120);
+    expect(out.width).toBe(4);
+  });
+
+  it('scales items around their centre and keeps text height', () => {
+    const it = { id: 'i', pageId: 'p', z: 1, type: 'text' as const, x: 0, y: 0, w: 100, h: 30, data: 'x' };
+    const out = xformItem(it, { dx: 10, dy: 0, s: 2, rot: 0, cx: 50, cy: 15 });
+    expect(out.w).toBe(200);
+    expect(out.h).toBe(30);
+    expect(out.x).toBe(-40);
+  });
+});

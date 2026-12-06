@@ -143,3 +143,55 @@ export const BookIcon = icon(
   </>,
 );
 export const CheckIcon = icon(<path d="M20 6L9 17l-5-5" />);
+export const FolderIcon = icon(<path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z" />);
+export const TagIcon = icon(
+  <>
+    <path d="M20.6 13.4l-7.2 7.2a2 2 0 01-2.8 0L3 13V3h10l7.6 7.6a2 2 0 010 2.8z" />
+    <circle cx="7.5" cy="7.5" r="1.5" />
+  </>,
+);
+export const CloudIcon = icon(<path d="M7 18h10a4 4 0 00.6-8 6 6 0 00-11.4 1.5A3.3 3.3 0 007 18z" />);
+export const CloudOffIcon = icon(
+  <>
+    <path d="M7 18h10a4 4 0 001.5-.3M20.6 13.6A4 4 0 0017.6 10a6 6 0 00-8.3-4.6M6.2 8.4A6 6 0 006.2 11.5 3.3 3.3 0 007 18" />
+    <path d="M3 3l18 18" />
+  </>,
+);
+export const SyncIcon = icon(<path d="M21 12a9 9 0 01-15.4 6.4L3 16M3 12a9 9 0 0115.4-6.4L21 8M21 3v5h-5M3 21v-5h5" />);
+export const ShareIcon = icon(<path d="M12 3v13M7 8l5-5 5 5M5 14v5a2 2 0 002 2h10a2 2 0 002-2v-5" />);
+export const SparkleIcon = icon(<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8zM19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z" />);
+export const RulerIcon = icon(
+  <>
+    <rect x="2" y="8" width="20" height="8" rx="1.5" transform="rotate(-30 12 12)" />
+    <path d="M8.5 7.5l1 1.7M11.5 5.8l1 1.7M14.5 4.1l1 1.7" />
+  </>,
+);
+export const ShapesIcon = icon(
+  <>
+    <circle cx="7" cy="7" r="4" />
+    <rect x="13" y="13" width="8" height="8" rx="1" />
+    <path d="M17 3l4 7h-8z" />
+  </>,
+);
+export const CutIcon = icon(
+  <>
+    <circle cx="6" cy="18" r="3" />
+    <circle cx="6" cy="6" r="3" />
+    <path d="M8.1 8.1L20 20M8.1 15.9L20 4" />
+  </>,
+);
+export const PasteIcon = icon(
+  <>
+    <rect x="6" y="4" width="12" height="17" rx="2" />
+    <path d="M9 4V3h6v1" />
+  </>,
+);
+export const CropIcon = icon(<path d="M6 2v14a2 2 0 002 2h14M2 6h14a2 2 0 012 2v14" />);
+export const RotateIcon = icon(<path d="M21 12a9 9 0 11-3-6.7L21 8M21 3v5h-5" />);
+export const InfoIcon = icon(
+  <>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M12 11v5M12 8h.01" />
+  </>,
+);
+export const RestoreIcon = icon(<path d="M3 12a9 9 0 109-9 9 9 0 00-6.4 2.6L3 8M3 3v5h5" />);

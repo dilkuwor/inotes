@@ -1,6 +1,8 @@
 import { db } from './db';
-import { PAGE_H, PAGE_W, drawPaper, drawStroke, drawTextItem } from './ink';
+import { PAGE_W, drawImageItem, drawPaper, drawStroke, drawTextItem, pageH, pageW } from './ink';
+import type { Item, Page, Stroke } from './db';
 import { addImageAsset, addPage, getPages } from './repo';
+import { setSettings } from './settings';
 
 export function download(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
@@ -24,34 +26,48 @@ export function canvasToBlob(c: HTMLCanvasElement, type = 'image/png', quality?:
 async function assetBitmap(id?: string) {
   if (!id) return null;
   const a = await db.assets.get(id);
-  return a ? createImageBitmap(a.blob) : null;
+  return a?.blob ? createImageBitmap(a.blob) : null;
+}
+
+type Bmp = ImageBitmap | null | undefined;
+
+/** Paints a page from plain data; `bitmap` loads background / image assets. */
+export async function paintPage(
+  ctx: CanvasRenderingContext2D,
+  page: Page,
+  strokes: Stroke[],
+  items: Item[],
+  bitmap: (id: string) => Promise<Bmp> | Bmp,
+) {
+  const bg = page.backgroundId ? await bitmap(page.backgroundId) : null;
+  drawPaper(ctx, page.template, bg, { w: pageW(page), h: pageH(page), gap: page.lineGap });
+  for (const it of [...items].sort((a, b) => a.z - b.z)) {
+    if (it.type !== 'image') continue;
+    const bmp = await bitmap(it.data);
+    if (bmp) drawImageItem(ctx, it, bmp);
+  }
+  for (const s of [...strokes].sort((a, b) => a.z - b.z)) drawStroke(ctx, s);
+  for (const it of items) if (it.type === 'text') drawTextItem(ctx, it);
 }
 
 /** Render a full page (paper, images, ink, text) into a new canvas. */
 export async function renderPageCanvas(pageId: string, scale: number) {
   const c = document.createElement('canvas');
-  c.width = Math.round(PAGE_W * scale);
-  c.height = Math.round(PAGE_H * scale);
-  const ctx = c.getContext('2d')!;
   const page = await db.pages.get(pageId);
+  c.width = Math.round((page ? pageW(page) : PAGE_W) * scale);
+  c.height = Math.round((page ? pageH(page) : PAGE_W) * scale);
   if (!page) return c;
-  const strokes = (await db.strokes.where('pageId').equals(pageId).toArray()).sort((a, b) => a.z - b.z);
-  const items = (await db.items.where('pageId').equals(pageId).toArray()).sort((a, b) => a.z - b.z);
-
+  const ctx = c.getContext('2d')!;
   ctx.scale(scale, scale);
-  const bg = await assetBitmap(page.backgroundId);
-  drawPaper(ctx, page.template, bg);
-  bg?.close();
-  for (const it of items) {
-    if (it.type !== 'image') continue;
-    const bmp = await assetBitmap(it.data);
-    if (bmp) {
-      ctx.drawImage(bmp, it.x, it.y, it.w, it.h);
-      bmp.close();
-    }
-  }
-  for (const s of strokes) drawStroke(ctx, s);
-  for (const it of items) if (it.type === 'text') drawTextItem(ctx, it);
+  const strokes = await db.strokes.where('pageId').equals(pageId).toArray();
+  const items = await db.items.where('pageId').equals(pageId).toArray();
+  const opened: ImageBitmap[] = [];
+  await paintPage(ctx, page, strokes, items, async (id) => {
+    const b = await assetBitmap(id);
+    if (b) opened.push(b);
+    return b;
+  });
+  opened.forEach((b) => b.close());
   return c;
 }
 
@@ -64,9 +80,10 @@ export async function exportNotebookPDF(notebookId: string) {
   const { PDFDocument } = await import('pdf-lib');
   const nb = await db.notebooks.get(notebookId);
   const pdf = await PDFDocument.create();
-  const W = 595.28; // A4 width in points
-  const H = (W * PAGE_H) / PAGE_W;
   for (const p of await getPages(notebookId)) {
+    // A4 width in points for portrait pages; landscape pages keep their proportions.
+    const W = (595.28 * pageW(p)) / PAGE_W;
+    const H = (W * pageH(p)) / pageW(p);
     const c = await renderPageCanvas(p.id, 2);
     const jpg = await pdf.embedJpg(await (await canvasToBlob(c, 'image/jpeg', 0.9)).arrayBuffer());
     pdf.addPage([W, H]).drawImage(jpg, { x: 0, y: 0, width: W, height: H });
@@ -116,10 +133,12 @@ export async function exportBackup() {
     db.items.toArray(),
     db.assets.toArray(),
   ]);
-  const assetsJson = await Promise.all(assets.map(async (a) => ({ ...a, blob: await blobToDataURL(a.blob) })));
-  const data = { app: 'inotes', version: 1, exportedAt: Date.now(), notebooks, pages, strokes, items, assets: assetsJson };
+  const assetsJson = await Promise.all(assets.map(async (a) => ({ ...a, blob: a.blob ? await blobToDataURL(a.blob) : undefined })));
+  const folders = await db.folders.toArray();
+  const data = { app: 'inotes', version: 2, exportedAt: Date.now(), folders, notebooks, pages, strokes, items, assets: assetsJson };
   const date = new Date().toISOString().slice(0, 10);
   download(new Blob([JSON.stringify(data)], { type: 'application/json' }), `inotes-backup-${date}.json`);
+  setSettings({ lastBackupAt: Date.now() });
 }
 
 /** Merge a backup into the current library (records with the same id are overwritten). */
@@ -127,9 +146,10 @@ export async function importBackup(file: File) {
   const data = JSON.parse(await file.text());
   if (data?.app !== 'inotes') throw new Error('This file is not an iNotes backup.');
   const assets = await Promise.all(
-    (data.assets ?? []).map(async (a: { blob: string }) => ({ ...a, blob: await (await fetch(a.blob)).blob() })),
+    (data.assets ?? []).map(async (a: { blob?: string }) => ({ ...a, blob: a.blob ? await (await fetch(a.blob)).blob() : undefined })),
   );
-  await db.transaction('rw', [db.notebooks, db.pages, db.strokes, db.items, db.assets], async () => {
+  await db.transaction('rw', [db.folders, db.notebooks, db.pages, db.strokes, db.items, db.assets], async () => {
+    await db.folders.bulkPut(data.folders ?? []);
     await db.notebooks.bulkPut(data.notebooks ?? []);
     await db.pages.bulkPut(data.pages ?? []);
     await db.strokes.bulkPut(data.strokes ?? []);

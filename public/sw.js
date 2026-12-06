@@ -1,6 +1,6 @@
 // iNotes service worker: makes the app load offline.
 // Note data lives in IndexedDB; this only caches the app itself.
-const CACHE = 'inotes-v1';
+const CACHE = 'inotes-v2';
 const SHELL = ['/', '/notebook', '/editor', '/manifest.webmanifest', '/icon.svg'];
 
 self.addEventListener('install', (event) => {
@@ -26,9 +26,13 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+  // API calls (sync, sign-in, AI, shared notebooks) always go to the network.
+  if (url.pathname.startsWith('/api/')) return;
 
   // Pages: network first, fall back to the cached shell (query string ignored).
   if (req.mode === 'navigate') {
+    // Shared notebooks are always fetched fresh and never cached.
+    if (url.pathname.startsWith('/share/')) return;
     event.respondWith(
       fetch(req)
         .then((res) => {

@@ -30,6 +30,8 @@ const byZ = (a: { z: number }, b: { z: number }) => a.z - b.z;
 export class PageDoc {
   strokes: Stroke[] = [];
   items: Item[] = [];
+  /** Bumped on every change (used to invalidate render caches). */
+  version = 0;
   /** Resolves once all pending writes have reached IndexedDB. */
   saving: Promise<void> = Promise.resolve();
   private undoStack: Change[] = [];
@@ -43,6 +45,14 @@ export class PageDoc {
     doc.strokes = (await db.strokes.where('pageId').equals(pageId).toArray()).sort(byZ);
     doc.items = (await db.items.where('pageId').equals(pageId).toArray()).sort(byZ);
     return doc;
+  }
+
+  /** Re-reads the page after another device changed it. Pending local writes finish first. */
+  async reload() {
+    await this.saving;
+    this.strokes = (await db.strokes.where('pageId').equals(this.pageId).toArray()).sort(byZ);
+    this.items = (await db.items.where('pageId').equals(this.pageId).toArray()).sort(byZ);
+    this.emit();
   }
 
   subscribe(fn: () => void) {
@@ -110,6 +120,7 @@ export class PageDoc {
   }
 
   private emit() {
+    this.version++;
     this.listeners.forEach((fn) => fn());
   }
 }

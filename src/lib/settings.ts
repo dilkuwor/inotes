@@ -21,6 +21,18 @@ export interface Settings {
   pen: Ink;
   highlighter: Ink;
   favorites: Favorite[];
+  /** When the last JSON backup was exported. */
+  lastBackupAt: number;
+  /** When the backup reminder was last dismissed. */
+  backupSnoozedAt: number;
+  /** "Add to Home Screen" tip dismissed. */
+  installTipDismissed: boolean;
+  /** The user agreed that pages they ask about are sent to the AI service. */
+  aiConsent: boolean;
+  /** Hold at the end of a stroke to turn it into a clean shape. */
+  shapeSnap: boolean;
+  /** Eraser removes whole strokes ('stroke') or only what it touches ('pixel'). */
+  eraserMode: 'stroke' | 'pixel';
 }
 
 export const PEN_WIDTHS = [1, 1.6, 2.6];
@@ -44,6 +56,12 @@ const DEFAULTS: Settings = {
     { tool: 'pen', color: '#dc2626', width: 1 },
     { tool: 'highlighter', color: '#fde047', width: 3.3 },
   ],
+  lastBackupAt: 0,
+  backupSnoozedAt: 0,
+  installTipDismissed: false,
+  aiConsent: false,
+  shapeSnap: true,
+  eraserMode: 'stroke',
 };
 const listeners = new Set<() => void>();
 let cache: Settings | null = null;

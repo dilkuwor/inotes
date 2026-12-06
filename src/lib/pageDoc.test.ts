@@ -2,7 +2,7 @@ import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { db, type Stroke } from './db';
 import { History, PageDoc, emptyChange } from './pageDoc';
-import { addPage, createNotebook, deleteNotebook, getPages } from './repo';
+import { addPage, createNotebook, deleteNotebookForever, getPages } from './repo';
 
 const mkStroke = (pageId: string, id: string, x = 0): Stroke => ({
   id,
@@ -100,7 +100,7 @@ describe('repo', () => {
     doc.apply({ ...emptyChange(), strokesAfter: [mkStroke(p2, 'x')] });
     await doc.saving;
 
-    await deleteNotebook(notebookId);
+    await deleteNotebookForever(notebookId);
     expect(await db.notebooks.count()).toBe(0);
     expect(await db.pages.count()).toBe(0);
     expect(await db.strokes.count()).toBe(0);

@@ -1,7 +1,7 @@
 # iNotes
 
-Handwritten note-taking web app built for iPad + Apple Pencil. Installable (PWA), works offline,
-notes stay on your device (IndexedDB).
+Handwritten note-taking web app built for iPad + Apple Pencil. Installable (PWA), works offline.
+Notes live on the device (IndexedDB) and, once you sign in with Google, sync through the server.
 
 ## Features
 - Notebooks → pages, favorites, recent, cover colors, search (titles + typed text)
@@ -10,6 +10,12 @@ notes stay on your device (IndexedDB).
 - Text boxes (type or write with Scribble), images, paper templates (blank / lined / grid / dotted)
 - Undo / redo (⌘Z / ⇧⌘Z), PDF import & annotate, export page PNG / notebook PDF, JSON backup & restore
 - Light / dark / system theme
+- Sign in with Google → cloud sync between devices (local-first, last writer wins per record)
+- Hold at the end of a stroke to snap to a shape; pixel or stroke eraser; ruler
+- Lasso resize / rotate, cut / copy / paste between pages; image crop
+- Cornell / planner / music paper, line spacing, landscape pages, infinite canvas notebooks
+- Folders, tags, drag to reorder, duplicate / move pages, 30-day trash, read-only share links
+- AI with Claude (server key): handwriting search, convert ink to text, summaries, flashcards
 
 ## Setup
 ```bash
@@ -20,6 +26,16 @@ npm test             # unit tests
 npm run build && npm start
 ```
 
+### Server settings (environment)
+Without these the app still works, fully offline and signed out.
+- `DATABASE_URL` — Postgres (tables are created on first use)
+- `S3_ENDPOINT`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_REGION`, `S3_BUCKET` (default `inotes-assets`) — images and PDF pages
+- `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` — OAuth web client; redirect URI `<PUBLIC_URL>/api/auth/google/callback`
+- `PUBLIC_URL` — the site's address, e.g. `https://inotes.bytetech.cloud`
+- `ANTHROPIC_API_KEY` (optional) — turns on AI features; `AI_DAILY_LIMIT` (default 100 per user per day)
+
+On Dockyard these come from the `postgres-shared` and `minio` add-ons and `dockyard env`.
+
 ## Testing on iPad
 1. Mac and iPad on the same Wi-Fi. Run `npm run dev:https` (service worker + "Add to Home Screen"
    offline mode need HTTPS) and open `https://<your-mac-ip>:3000` in Safari on the iPad.
@@ -29,7 +45,11 @@ npm run build && npm start
 For real use, deploy to any HTTPS host (Vercel, Netlify, your own server).
 
 ## Code map
-- `src/lib/db.ts` — Dexie schema (notebooks, pages, strokes, items, assets)
+- `src/lib/db.ts` — Dexie schema + change tracking for sync
+- `src/lib/sync.ts` — push / pull sync engine, account state
+- `src/lib/shapes.ts` — shape recognition
+- `src/lib/ai.ts`, `src/server/ai.ts` — AI features (client / Claude API on the server)
+- `src/server/` — Postgres, sessions, S3 storage; `src/app/api/` — route handlers
 - `src/lib/pageDoc.ts` — in-memory page model with undo/redo, written through to IndexedDB
 - `src/lib/ink.ts` — stroke rendering, paper templates, hit testing
 - `src/lib/files.ts` — page rendering, PNG/PDF export, PDF import, backup

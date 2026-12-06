@@ -2,8 +2,10 @@
 
 import { useEffect } from 'react';
 import { useSettings } from '@/lib/settings';
+import { startSync } from '@/lib/sync';
+import { purgeTrash } from '@/lib/repo';
 
-/** Applies the theme and registers the offline service worker. */
+/** Applies the theme, registers the offline service worker and starts sync. */
 export default function ClientInit() {
   const { theme } = useSettings();
 
@@ -22,6 +24,9 @@ export default function ClientInit() {
     }
     // Ask the browser not to evict our IndexedDB data under storage pressure.
     navigator.storage?.persist?.().catch(() => {});
+    startSync();
+    // Trash keeps things for 30 days.
+    purgeTrash().catch((err) => console.warn('iNotes: purge failed', err));
   }, []);
 
   return null;

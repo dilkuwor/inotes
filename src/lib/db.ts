@@ -1,9 +1,19 @@
-import Dexie, { type EntityTable } from 'dexie';
+import Dexie, { type DBCore, type DBCoreMutateRequest, type DBCoreTransaction, type EntityTable } from 'dexie';
+import { SYNC_TABLES } from './syncTypes';
 
 /** [x, y, pressure] in page coordinates. */
 export type Point = [number, number, number];
 export type InkTool = 'pen' | 'highlighter';
-export type Template = 'blank' | 'lined' | 'grid' | 'dotted';
+export type Template = 'blank' | 'lined' | 'grid' | 'dotted' | 'cornell' | 'daily' | 'weekly' | 'music';
+
+export interface Folder {
+  id: string;
+  name: string;
+  /** Parent folder; undefined at the top level. */
+  parentId?: string;
+  createdAt: number;
+  updatedAt: number;
+}
 
 export interface Notebook {
   id: string;
@@ -12,6 +22,14 @@ export interface Notebook {
   favorite: boolean;
   createdAt: number;
   updatedAt: number;
+  folderId?: string;
+  tags?: string[];
+  /** Manual position in the library (drag to reorder). */
+  order?: number;
+  /** Set when moved to the trash. */
+  deletedAt?: number;
+  /** 'canvas' notebooks are one page that grows as you write. */
+  kind?: 'pages' | 'canvas';
 }
 
 export interface Page {
@@ -19,8 +37,16 @@ export interface Page {
   notebookId: string;
   order: number;
   template: Template;
+  /** Line / grid spacing in page units (default 40). */
+  lineGap?: number;
+  /** Page width in page units (landscape pages are wider than the default 1024). */
+  width?: number;
+  /** Page height in page units (canvas pages grow as you write). */
+  height?: number;
   /** Asset id of a background image (e.g. an imported PDF page). */
   backgroundId?: string;
+  tags?: string[];
+  deletedAt?: number;
   updatedAt: number;
 }
 
@@ -48,13 +74,83 @@ export interface Item {
   h: number;
   /** Text content, or the asset id for images. */
   data: string;
+  /** Image crop in source-image fractions (0..1). */
+  crop?: { x: number; y: number; w: number; h: number };
+  /** Rotation in radians around the item's centre. */
+  rot?: number;
 }
 
 export interface Asset {
   id: string;
-  blob: Blob;
+  /** Missing while a synced asset's bytes are still downloading. */
+  blob?: Blob;
   width: number;
   height: number;
+  type?: string;
+}
+
+/** A local change that has not reached the server yet. */
+export interface Change {
+  key: string;
+  tbl: string;
+  id: string;
+  t: number;
+}
+
+/** Handwriting recognised by AI, kept for search. */
+export interface PageText {
+  pageId: string;
+  text: string;
+  updatedAt: number;
+}
+
+const SYNCED = new Set<string>(SYNC_TABLES);
+
+/**
+ * Marks a transaction as applying changes that came from the server, so they are not
+ * recorded as local changes and pushed back.
+ */
+export function markRemote(trans: unknown) {
+  (trans as { __remote?: boolean }).__remote = true;
+}
+
+/** Records every write to a synced table in the `changes` table, in the same transaction. */
+function changeTracker(down: DBCore): Partial<DBCore> {
+  return {
+    ...down,
+    transaction(stores, mode, options) {
+      const needs = mode === 'readwrite' && stores.some((s) => SYNCED.has(s)) && !stores.includes('changes');
+      return down.transaction(needs ? [...stores, 'changes'] : stores, mode, options);
+    },
+    table(name) {
+      const table = down.table(name);
+      if (!SYNCED.has(name)) return table;
+      return {
+        ...table,
+        async mutate(req: DBCoreMutateRequest) {
+          const trans = req.trans as DBCoreTransaction & { __remote?: boolean };
+          let keys: unknown[] | undefined;
+          if (req.type === 'deleteRange') {
+            const res = await table.query({ trans: req.trans, values: false, query: { index: table.schema.primaryKey, range: req.range } });
+            keys = res.result;
+          } else if (req.type === 'delete') keys = req.keys;
+          const res = await table.mutate(req);
+          if (trans.__remote) return res;
+          if (req.type === 'add' || req.type === 'put') keys = res.results ?? req.keys;
+          if (keys?.length) {
+            const t = Date.now();
+            const changes = down.table('changes');
+            await changes.mutate({
+              type: 'put',
+              trans: req.trans,
+              values: keys.map((id) => ({ key: `${name}/${id}`, tbl: name, id, t })),
+            });
+          }
+          return res;
+        },
+      };
+    },
+  };
 }
 
 export class NotesDB extends Dexie {
@@ -63,6 +159,9 @@ export class NotesDB extends Dexie {
   strokes!: EntityTable<Stroke, 'id'>;
   items!: EntityTable<Item, 'id'>;
   assets!: EntityTable<Asset, 'id'>;
+  folders!: EntityTable<Folder, 'id'>;
+  changes!: EntityTable<Change, 'key'>;
+  pageText!: EntityTable<PageText, 'pageId'>;
 
   constructor(name = 'inotes') {
     super(name);
@@ -73,6 +172,13 @@ export class NotesDB extends Dexie {
       items: 'id, pageId',
       assets: 'id',
     });
+    this.version(2).stores({
+      notebooks: 'id, updatedAt, folderId',
+      folders: 'id, parentId',
+      changes: '&key',
+      pageText: 'pageId',
+    });
+    this.use({ stack: 'dbcore', name: 'changeTracker', create: changeTracker });
   }
 }
 
