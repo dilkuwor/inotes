@@ -1,0 +1,109 @@
+import { db, type Item, type Stroke } from './db';
+import { touchPage } from './repo';
+
+/**
+ * One undoable edit. Records listed in `*Before` are removed, records in `*After` are added
+ * (same id in both = update). Undo is simply the same change with before/after swapped.
+ */
+export interface Change {
+  strokesBefore: Stroke[];
+  strokesAfter: Stroke[];
+  itemsBefore: Item[];
+  itemsAfter: Item[];
+}
+
+export const emptyChange = (): Change => ({ strokesBefore: [], strokesAfter: [], itemsBefore: [], itemsAfter: [] });
+
+const invert = (c: Change): Change => ({
+  strokesBefore: c.strokesAfter,
+  strokesAfter: c.strokesBefore,
+  itemsBefore: c.itemsAfter,
+  itemsAfter: c.itemsBefore,
+});
+
+const isEmpty = (c: Change) =>
+  !c.strokesBefore.length && !c.strokesAfter.length && !c.itemsBefore.length && !c.itemsAfter.length;
+
+const byZ = (a: { z: number }, b: { z: number }) => a.z - b.z;
+
+/** In-memory model of one page with undo/redo, written through to IndexedDB. */
+export class PageDoc {
+  strokes: Stroke[] = [];
+  items: Item[] = [];
+  /** Resolves once all pending writes have reached IndexedDB. */
+  saving: Promise<void> = Promise.resolve();
+  private undoStack: Change[] = [];
+  private redoStack: Change[] = [];
+  private listeners = new Set<() => void>();
+
+  constructor(readonly pageId: string) {}
+
+  static async load(pageId: string) {
+    const doc = new PageDoc(pageId);
+    doc.strokes = (await db.strokes.where('pageId').equals(pageId).toArray()).sort(byZ);
+    doc.items = (await db.items.where('pageId').equals(pageId).toArray()).sort(byZ);
+    return doc;
+  }
+
+  subscribe(fn: () => void) {
+    this.listeners.add(fn);
+    return () => {
+      this.listeners.delete(fn);
+    };
+  }
+
+  get canUndo() {
+    return this.undoStack.length > 0;
+  }
+
+  get canRedo() {
+    return this.redoStack.length > 0;
+  }
+
+  apply(change: Change) {
+    if (isEmpty(change)) return;
+    this.exec(change);
+    this.undoStack.push(change);
+    this.redoStack = [];
+    this.emit();
+  }
+
+  undo() {
+    const c = this.undoStack.pop();
+    if (!c) return;
+    this.exec(invert(c));
+    this.redoStack.push(c);
+    this.emit();
+  }
+
+  redo() {
+    const c = this.redoStack.pop();
+    if (!c) return;
+    this.exec(c);
+    this.undoStack.push(c);
+    this.emit();
+  }
+
+  private exec(c: Change) {
+    const strokesOut = new Set(c.strokesBefore.map((s) => s.id));
+    const itemsOut = new Set(c.itemsBefore.map((i) => i.id));
+    this.strokes = this.strokes.filter((s) => !strokesOut.has(s.id)).concat(c.strokesAfter).sort(byZ);
+    this.items = this.items.filter((i) => !itemsOut.has(i.id)).concat(c.itemsAfter).sort(byZ);
+
+    this.saving = this.saving
+      .then(() =>
+        db.transaction('rw', [db.strokes, db.items, db.pages, db.notebooks], async () => {
+          await db.strokes.bulkDelete([...strokesOut]);
+          await db.strokes.bulkPut(c.strokesAfter);
+          await db.items.bulkDelete([...itemsOut]);
+          await db.items.bulkPut(c.itemsAfter);
+          await touchPage(this.pageId);
+        }),
+      )
+      .catch((err) => console.error('iNotes: failed to save page', err));
+  }
+
+  private emit() {
+    this.listeners.forEach((fn) => fn());
+  }
+}

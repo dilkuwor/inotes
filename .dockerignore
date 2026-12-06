@@ -1,0 +1,9 @@
+node_modules
+.next
+out
+certificates
+.git
+.github
+*.log
+.env*
+AGENTS.md
