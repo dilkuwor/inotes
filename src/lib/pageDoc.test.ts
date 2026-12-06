@@ -1,7 +1,7 @@
 import 'fake-indexeddb/auto';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { db, type Stroke } from './db';
-import { PageDoc, emptyChange } from './pageDoc';
+import { History, PageDoc, emptyChange } from './pageDoc';
 import { addPage, createNotebook, deleteNotebook, getPages } from './repo';
 
 const mkStroke = (pageId: string, id: string, x = 0): Stroke => ({
@@ -65,6 +65,28 @@ describe('PageDoc', () => {
     doc.apply({ ...emptyChange(), strokesAfter: [mkStroke(pageId, 'b', 20)] });
     expect(doc.canRedo).toBe(false);
     await doc.saving;
+  });
+});
+
+describe('History', () => {
+  it('undoes a multi-page step in one go', async () => {
+    const { notebookId, pageId } = await createNotebook();
+    const p2 = await addPage(notebookId, 'lined');
+    const [d1, d2] = await Promise.all([PageDoc.load(pageId), PageDoc.load(p2)]);
+    const h = new History();
+    h.apply([
+      { doc: d1, change: { ...emptyChange(), strokesAfter: [mkStroke(pageId, 'a')] } },
+      { doc: d2, change: { ...emptyChange(), strokesAfter: [mkStroke(p2, 'b')] } },
+    ]);
+    expect(d1.strokes).toHaveLength(1);
+    expect(d2.strokes).toHaveLength(1);
+    h.undo();
+    expect(d1.strokes).toHaveLength(0);
+    expect(d2.strokes).toHaveLength(0);
+    h.redo();
+    await Promise.all([d1.saving, d2.saving]);
+    expect(await db.strokes.count()).toBe(2);
+    expect(h.canRedo).toBe(false);
   });
 });
 

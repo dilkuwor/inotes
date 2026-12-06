@@ -17,7 +17,7 @@ export function outline(s: StrokeLike, last = true) {
   const hl = s.tool === 'highlighter';
   return getStroke(s.points, {
     size: hl ? s.width * 6 : s.width * 2,
-    thinning: hl ? 0 : 0.6,
+    thinning: hl ? 0 : 0.5,
     smoothing: 0.5,
     streamline: hl ? 0.6 : 0.45,
     simulatePressure: hl ? false : !!s.simulate,

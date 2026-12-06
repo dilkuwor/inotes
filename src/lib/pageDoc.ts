@@ -14,7 +14,7 @@ export interface Change {
 
 export const emptyChange = (): Change => ({ strokesBefore: [], strokesAfter: [], itemsBefore: [], itemsAfter: [] });
 
-const invert = (c: Change): Change => ({
+export const invert = (c: Change): Change => ({
   strokesBefore: c.strokesAfter,
   strokesAfter: c.strokesBefore,
   itemsBefore: c.itemsAfter,
@@ -84,6 +84,12 @@ export class PageDoc {
     this.emit();
   }
 
+  /** Apply a change without recording it (used by the notebook-wide History). */
+  commit(change: Change) {
+    this.exec(change);
+    this.emit();
+  }
+
   private exec(c: Change) {
     const strokesOut = new Set(c.strokesBefore.map((s) => s.id));
     const itemsOut = new Set(c.itemsBefore.map((i) => i.id));
@@ -105,5 +111,44 @@ export class PageDoc {
 
   private emit() {
     this.listeners.forEach((fn) => fn());
+  }
+}
+
+/** One undo step; may touch several pages (e.g. an eraser swipe across two pages). */
+export type HistoryEntry = { doc: PageDoc; change: Change }[];
+
+/** Undo/redo across all pages of a notebook. */
+export class History {
+  private undoStack: HistoryEntry[] = [];
+  private redoStack: HistoryEntry[] = [];
+
+  get canUndo() {
+    return this.undoStack.length > 0;
+  }
+
+  get canRedo() {
+    return this.redoStack.length > 0;
+  }
+
+  apply(entry: HistoryEntry) {
+    const e = entry.filter((x) => !isEmpty(x.change));
+    if (!e.length) return;
+    e.forEach((x) => x.doc.commit(x.change));
+    this.undoStack.push(e);
+    this.redoStack = [];
+  }
+
+  undo() {
+    const e = this.undoStack.pop();
+    if (!e) return;
+    [...e].reverse().forEach((x) => x.doc.commit(invert(x.change)));
+    this.redoStack.push(e);
+  }
+
+  redo() {
+    const e = this.redoStack.pop();
+    if (!e) return;
+    e.forEach((x) => x.doc.commit(x.change));
+    this.undoStack.push(e);
   }
 }
