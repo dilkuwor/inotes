@@ -4,7 +4,7 @@ import { useState } from 'react';
 import type { Folder, Notebook } from '@/lib/db';
 import { COVER_COLORS, deleteFolder, isInside, setFolderColor } from '@/lib/repo';
 import { AccountButton } from './Account';
-import { BookIcon, ChevronIcon, ClockIcon, InboxIcon, MoreIcon, PlusIcon, SearchIcon, SettingsIcon, SidebarIcon, StarIcon, TagIcon, TrashIcon } from './icons';
+import { BookIcon, ChevronIcon, ClockIcon, FolderIcon, HelpIcon, InboxIcon, MoreIcon, PlusIcon, SettingsIcon, SidebarIcon, StarIcon, TagIcon, TrashIcon } from './icons';
 
 export interface LibraryPlace {
   folderId?: string;
@@ -14,7 +14,7 @@ export interface LibraryPlace {
 
 export const RECENT_DAYS = 7;
 
-const row = 'group/row relative flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-sm';
+const row = 'group/row relative flex w-full items-center gap-3 rounded-xl px-3 py-2 text-left text-[15px]';
 const card = 'rounded-2xl bg-white dark:bg-slate-800 shadow-xl ring-1 ring-black/5 dark:ring-white/10';
 const menuItem = 'flex w-full items-center gap-3 px-2 py-2 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 text-left';
 
@@ -34,9 +34,8 @@ export default function LibrarySidebar({
   pinned,
   onClose,
   onCollapse,
-  query,
-  onQuery,
   onSettings,
+  onHelp,
   settingsOpen,
   onGo,
   onNewSubject,
@@ -56,9 +55,8 @@ export default function LibrarySidebar({
   onClose: () => void;
   /** Hide the pinned sidebar (wide screens). */
   onCollapse: () => void;
-  query: string;
-  onQuery: (q: string) => void;
   onSettings: () => void;
+  onHelp: () => void;
   settingsOpen: boolean;
   onGo: (q: Record<string, string | undefined>) => void;
   onNewSubject: (parentId?: string) => void;
@@ -76,7 +74,7 @@ export default function LibrarySidebar({
     onClose();
   };
   const active = (on: boolean) => (on ? 'bg-blue-600/10 text-blue-700 dark:text-blue-300 font-semibold' : 'hover:bg-black/5 dark:hover:bg-white/10');
-  const count = (n: number) => <span className="ml-auto text-xs tabular-nums text-slate-400">{n || ''}</span>;
+  const count = (n: number) => <span className="ml-auto text-sm tabular-nums text-slate-500">{n || ''}</span>;
 
   const children = (parent?: string) =>
     folders.filter((f) => f.parentId === parent || (parent === undefined && f.parentId && !known.has(f.parentId))).sort((a, b) => (a.order ?? Infinity) - (b.order ?? Infinity) || a.name.localeCompare(b.name));
@@ -89,10 +87,10 @@ export default function LibrarySidebar({
         <div
           data-drop-id={f.id}
           className={`${row} ${overDrop === f.id ? 'ring-2 ring-blue-500 bg-blue-500/10' : active(place.folderId === f.id)}`}
-          style={{ paddingLeft: 10 + depth * 14 }}
+          style={{ paddingLeft: 12 + depth * 16 }}
         >
           <button
-            className={`-ml-1 h-5 w-5 grid place-items-center rounded text-slate-400 ${kids.length ? '' : 'invisible'}`}
+            className={`-ml-2 -mr-1.5 h-5 w-4 grid place-items-center rounded text-slate-400 ${kids.length ? '' : 'invisible'}`}
             title={isOpen ? 'Collapse' : 'Expand'}
             onClick={() =>
               setExpanded((s) => {
@@ -105,8 +103,10 @@ export default function LibrarySidebar({
           >
             <ChevronIcon size={14} className={`transition-transform ${isOpen ? 'rotate-90' : ''}`} />
           </button>
-          <button className="flex flex-1 min-w-0 items-center gap-2.5" onClick={() => go({ folder: f.id })}>
-            <span className="h-3 w-3 shrink-0 rounded-full" style={{ background: f.color ?? '#94a3b8' }} />
+          <button className="flex flex-1 min-w-0 items-center gap-3" onClick={() => go({ folder: f.id })}>
+            <span className="shrink-0" style={{ color: f.color ?? '#94a3b8' }}>
+              <FolderIcon size={22} filled />
+            </span>
             <span className="truncate">{f.name}</span>
           </button>
           {count(subjectCount(folders, notebooks, f.id))}
@@ -163,46 +163,39 @@ export default function LibrarySidebar({
     );
   };
 
-  const heading = 'px-2.5 pt-5 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500 flex items-center';
+  const heading = 'px-3 pt-4 pb-1.5 text-sm font-medium text-slate-500 flex items-center';
 
   const body = (drawer: boolean) => (
     <div className="flex h-full flex-col">
-    <nav className="flex-1 overflow-y-auto p-3 pt-[max(1rem,env(safe-area-inset-top))]">
-      <div className="flex items-center justify-between pl-2.5 pb-3">
-        <span className="display text-xl font-bold tracking-tight">iNotes</span>
+    <nav className="flex-1 overflow-y-auto p-3 pt-[max(1.25rem,env(safe-area-inset-top))]">
+      <div className="flex items-center justify-between pl-2 pb-5">
+        <span className="flex items-center gap-2.5">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="/icon.svg" alt="" className="h-8 w-8" />
+          <span className="display text-[22px] font-bold tracking-tight">iNotes</span>
+        </span>
         <button
           className="h-9 w-9 grid place-items-center rounded-lg text-slate-500 hover:bg-black/5 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white"
           onClick={drawer ? onClose : onCollapse}
           title="Hide sidebar"
         >
-          <SidebarIcon size={20} />
+          <SidebarIcon size={22} />
         </button>
       </div>
-      <label className="relative flex items-center mb-3">
-        <SearchIcon size={16} className="absolute left-2.5 text-slate-400 pointer-events-none" />
-        <input
-          type="search"
-          placeholder="Search"
-          value={query}
-          onChange={(e) => onQuery(e.target.value)}
-          onKeyDown={(e) => e.key === 'Enter' && drawer && onClose()}
-          className="w-full h-9 rounded-lg bg-black/5 dark:bg-white/10 pl-8 pr-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 placeholder:text-slate-500"
-        />
-      </label>
       <ul className="space-y-0.5">
         <li>
           <button className={`${row} ${active(isHome)}`} onClick={() => go({})}>
-            <BookIcon size={18} /> All notebooks {count(notebooks.length)}
+            <BookIcon size={22} /> All Notebooks {count(notebooks.length)}
           </button>
         </li>
         <li>
           <button className={`${row} ${active(place.view === 'favorites')}`} onClick={() => go({ view: 'favorites' })}>
-            <StarIcon size={18} /> Favorites {count(notebooks.filter((n) => n.favorite).length)}
+            <StarIcon size={22} /> Favorites {count(notebooks.filter((n) => n.favorite).length)}
           </button>
         </li>
         <li>
           <button className={`${row} ${active(place.view === 'recent')}`} onClick={() => go({ view: 'recent' })}>
-            <ClockIcon size={18} /> Recent {count(notebooks.filter((n) => n.updatedAt >= recentCut).length)}
+            <ClockIcon size={22} /> Recent {count(notebooks.filter((n) => n.updatedAt >= recentCut).length)}
           </button>
         </li>
         <li>
@@ -211,15 +204,21 @@ export default function LibrarySidebar({
             className={`${row} ${overDrop === 'root' ? 'ring-2 ring-blue-500 bg-blue-500/10' : active(place.view === 'unfiled')}`}
             onClick={() => go({ view: 'unfiled' })}
           >
-            <InboxIcon size={18} /> Unfiled {count(notebooks.filter((n) => !n.folderId || !known.has(n.folderId)).length)}
+            <InboxIcon size={22} /> Unfiled {count(notebooks.filter((n) => !n.folderId || !known.has(n.folderId)).length)}
+          </button>
+        </li>
+        <li>
+          <button className={`${row} ${active(place.view === 'trash')}`} onClick={() => go({ view: 'trash' })}>
+            <TrashIcon size={22} /> Trash {count(trashCount)}
           </button>
         </li>
       </ul>
+      <hr className="mx-3 mt-3 border-black/5 dark:border-white/10" />
 
       <div className={heading}>
         Subjects
         <button className="ml-auto h-6 w-6 grid place-items-center rounded-md hover:bg-black/5 dark:hover:bg-white/10" title="New subject" onClick={() => onNewSubject()}>
-          <PlusIcon size={16} />
+          <PlusIcon size={18} />
         </button>
       </div>
       {folders.length ? (
@@ -237,7 +236,7 @@ export default function LibrarySidebar({
             {tags.map((t) => (
               <li key={t}>
                 <button className={`${row} ${active(place.tag === t)}`} onClick={() => go({ tag: t })}>
-                  <TagIcon size={16} className="text-slate-400" />
+                  <TagIcon size={20} className="text-slate-400" />
                   <span className="truncate">#{t}</span>
                   {count(notebooks.filter((n) => n.tags?.includes(t)).length)}
                 </button>
@@ -247,16 +246,11 @@ export default function LibrarySidebar({
         </>
       )}
 
-      <ul className="mt-5 pt-3 border-t border-black/5 dark:border-white/10">
-        <li>
-          <button className={`${row} ${active(place.view === 'trash')}`} onClick={() => go({ view: 'trash' })}>
-            <TrashIcon size={18} /> Trash {count(trashCount)}
-          </button>
-        </li>
-      </ul>
     </nav>
-    <div className="relative shrink-0 border-t border-black/5 dark:border-white/10 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] space-y-0.5">
-      <AccountButton variant="row" />
+    <div className="relative shrink-0 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+      <div className="mb-2 border-b border-black/5 dark:border-white/10 pb-2 empty:hidden">
+        <AccountButton variant="row" />
+      </div>
       <button
         className={`${row} ${active(settingsOpen)}`}
         onClick={() => {
@@ -264,7 +258,16 @@ export default function LibrarySidebar({
           onClose();
         }}
       >
-        <SettingsIcon size={18} /> Settings
+        <SettingsIcon size={22} /> Settings
+      </button>
+      <button
+        className={`${row} hover:bg-black/5 dark:hover:bg-white/10`}
+        onClick={() => {
+          onHelp();
+          onClose();
+        }}
+      >
+        <HelpIcon size={22} /> Help &amp; Feedback
       </button>
     </div>
     </div>
@@ -275,14 +278,14 @@ export default function LibrarySidebar({
       {open && (
         <div className="lg:hidden fixed inset-0 z-40 bg-black/30" onClick={onClose}>
           <aside
-            className="absolute left-0 top-0 bottom-0 w-72 bg-slate-50 dark:bg-slate-900 shadow-2xl"
+            className="absolute left-0 top-0 bottom-0 w-80 max-w-[85vw] bg-slate-50 dark:bg-slate-900 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             {body(true)}
           </aside>
         </div>
       )}
-      <aside className={`hidden ${pinned ? 'lg:block' : ''} sticky top-0 h-dvh w-64 shrink-0 border-r border-black/5 dark:border-white/10 bg-slate-100/60 dark:bg-slate-900/60`}>
+      <aside className={`hidden ${pinned ? 'lg:block' : ''} sticky top-0 h-dvh w-72 shrink-0 border-r border-black/5 dark:border-white/10 bg-white/50 dark:bg-slate-900/60`}>
         {body(false)}
       </aside>
     </>

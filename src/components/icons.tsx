@@ -10,6 +10,19 @@ import {
   ArrowUUpRight,
   Book,
   BookmarkSimple,
+  CaretDown,
+  CheckCircle,
+  File,
+  FunnelSimple,
+  Infinity as InfinityGlyph,
+  ListBullets,
+  Notebook as NotebookGlyph,
+  PencilSimple,
+  Question,
+  Scan,
+  Scribble,
+  SquaresFour,
+  UploadSimple,
   CaretLeft,
   CaretRight,
   Check,
@@ -118,3 +131,16 @@ export const InboxIcon = icon(Tray);
 export const ChevronIcon = icon(CaretRight);
 export const SelectIcon = icon(CheckSquare);
 export const SectionIcon = icon(BookmarkSimple);
+export const CaretDownIcon = icon(CaretDown);
+export const SyncedIcon = icon(CheckCircle);
+export const FileIcon = icon(File);
+export const FilterIcon = icon(FunnelSimple);
+export const CanvasIcon = icon(InfinityGlyph);
+export const ListIcon = icon(ListBullets);
+export const GridIcon = icon(SquaresFour);
+export const NotebookIcon = icon(NotebookGlyph);
+export const PencilIcon = icon(PencilSimple);
+export const HelpIcon = icon(Question);
+export const ScanIcon = icon(Scan);
+export const HandwriteIcon = icon(Scribble);
+export const UploadIcon = icon(UploadSimple);

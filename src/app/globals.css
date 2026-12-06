@@ -38,6 +38,41 @@ main {
   transition: background-color 0.25s ease;
 }
 
+/* ---------- Classic: soft lavender with a violet accent ---------- */
+html[data-design='classic'] {
+  --color-blue-50: #f5f3ff;
+  --color-blue-100: #ede9fe;
+  --color-blue-200: #ddd6fe;
+  --color-blue-300: #c4b5fd;
+  --color-blue-400: #a78bfa;
+  --color-blue-500: #8b5cf6;
+  --color-blue-600: #7c3aed;
+  --color-blue-700: #6d28d9;
+  --color-blue-800: #5b21b6;
+  --color-blue-900: #4c1d95;
+  --color-slate-50: #fafaff;
+  --color-slate-100: #f3f2fb;
+}
+html[data-design='classic']:not(.dark) body {
+  background: linear-gradient(180deg, #fbfbff 0%, #f6f5fd 100%) fixed;
+}
+/* A soft wave in the corner of the library. */
+html[data-design='classic'] .lib-main::after {
+  content: '';
+  position: fixed;
+  right: 0;
+  bottom: 0;
+  width: 420px;
+  height: 260px;
+  pointer-events: none;
+  z-index: -1;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 420 260'%3E%3Cpath d='M420 40C330 60 300 150 210 180S60 230 0 260h420z' fill='%23ede9fe' fill-opacity='.7'/%3E%3Cpath d='M420 120c-70 10-110 70-190 95S90 250 40 260h380z' fill='%23ddd6fe' fill-opacity='.5'/%3E%3C/svg%3E")
+    no-repeat right bottom / contain;
+}
+html.dark[data-design='classic'] .lib-main::after {
+  opacity: 0.08;
+}
+
 /* ---------- Paper: warm stationery ---------- */
 html[data-design='paper'] {
   --color-white: #fffcf5;
@@ -184,4 +219,40 @@ html[data-design='vivid'] .nb-spine {
 html[data-design='vivid'] aside nav svg,
 html[data-design='vivid'] .tool-icons button:not([disabled]) svg {
   color: var(--accent);
+}
+
+/* ---------- Spiral-bound notebook cards ---------- */
+.nb-rings {
+  position: absolute;
+  left: 0;
+  top: 14px;
+  bottom: 14px;
+  width: 22px;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  pointer-events: none;
+}
+.nb-rings > i {
+  /* A coil of wire: comes out of a hole in the spine, loops round the edge and back in. */
+  display: block;
+  height: 13px;
+  width: 26px;
+  margin-left: -3px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 26 14'%3E %3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%23ffffff'/%3E%3Cstop offset='.45' stop-color='%23cbd5e1'/%3E%3Cstop offset='1' stop-color='%23475569'/%3E%3C/linearGradient%3E%3C/defs%3E %3Cellipse cx='21' cy='9.2' rx='2.4' ry='1.7' fill='%230f172a' fill-opacity='.45'/%3E %3Cpath d='M21 9.2C13 11.2 5.5 11.4 3.4 8.6' fill='none' stroke='%23475569' stroke-width='2.3' stroke-linecap='round'/%3E %3Cpath d='M3.4 8.6C1.6 6 3.4 3.4 8 3.2S18.5 3.6 21.6 5.2' fill='none' stroke='%230f172a' stroke-opacity='.25' stroke-width='3.4' stroke-linecap='round' transform='translate%280 .8%29'/%3E %3Cpath d='M3.4 8.6C1.6 6 3.4 3.4 8 3.2S18.5 3.6 21.6 5.2' fill='none' stroke='url%28%23g%29' stroke-width='2.6' stroke-linecap='round'/%3E %3Cellipse cx='21.6' cy='5.4' rx='1.9' ry='1.4' fill='%230f172a' fill-opacity='.35'/%3E %3C/svg%3E") no-repeat center / contain;
+  filter: drop-shadow(0 1px 0.6px rgba(15, 23, 42, 0.25));
+}
+/* Notebook-tinted paper with faint rules, for the compact cards. */
+.nb-paper {
+  background:
+    linear-gradient(to bottom, transparent 58%, color-mix(in srgb, var(--nb) 3%, var(--color-white)) 58%),
+    repeating-linear-gradient(to bottom, transparent 0 21px, color-mix(in srgb, var(--nb) 13%, transparent) 21px 22px),
+    color-mix(in srgb, var(--nb) 7%, var(--color-white));
+}
+html.dark .nb-paper {
+  background:
+    linear-gradient(to bottom, transparent 58%, color-mix(in srgb, var(--nb) 6%, var(--color-slate-800)) 58%),
+    repeating-linear-gradient(to bottom, transparent 0 21px, color-mix(in srgb, var(--nb) 18%, transparent) 21px 22px),
+    color-mix(in srgb, var(--nb) 12%, var(--color-slate-800));
 }

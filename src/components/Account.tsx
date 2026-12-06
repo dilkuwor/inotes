@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { signIn, signOut, syncNow, useSync } from '@/lib/sync';
 import { exportBackup } from '@/lib/files';
 import { setSettings, useSettings } from '@/lib/settings';
-import { CloseIcon, CloudIcon, CloudOffIcon, SyncIcon } from './icons';
+import { CloseIcon, CloudIcon, CloudOffIcon, SyncedIcon, SyncIcon } from './icons';
 
 function ago(t: number) {
   if (!t) return 'never';
@@ -45,6 +45,28 @@ export function SyncBadge({ compact = false }: { compact?: boolean }) {
   );
 }
 
+const syncLabel = (s: ReturnType<typeof useSync>) =>
+  ({ idle: s.pending ? `${s.pending} to sync` : 'Synced', syncing: 'Syncing…', offline: 'Offline', error: 'Sync error', off: 'Sync off' })[s.status];
+
+/** Round status icon: green tick when synced. */
+function SyncDot() {
+  const s = useSync();
+  if (s.status === 'syncing') return <SyncIcon size={22} className="shrink-0 text-blue-600 animate-spin [animation-duration:1.5s]" />;
+  if (s.status === 'idle' && !s.pending) return <SyncedIcon size={22} filled className="shrink-0 text-emerald-500" />;
+  return <CloudOffIcon size={22} className={`shrink-0 ${s.status === 'error' ? 'text-red-600' : 'text-slate-400'}`} />;
+}
+
+function Avatar() {
+  const u = useSync().user;
+  if (!u) return null;
+  return u.picture ? (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img src={u.picture} alt="" className="h-7 w-7 shrink-0 rounded-full" referrerPolicy="no-referrer" />
+  ) : (
+    <span className="h-7 w-7 shrink-0 rounded-full bg-blue-600 text-white grid place-items-center text-sm font-semibold">{(u.name || u.email)[0]?.toUpperCase()}</span>
+  );
+}
+
 /** Account button with its menu: a compact header button, or a full-width sidebar row. */
 export function AccountButton({ variant = 'header' }: { variant?: 'header' | 'row' }) {
   const row = variant === 'row';
@@ -69,7 +91,15 @@ export function AccountButton({ variant = 'header' }: { variant?: 'header' | 'ro
         onClick={signIn}
         title="Sign in to sync your notes between devices"
       >
-        <GoogleLogo /> {row ? 'Sign in with Google' : 'Sign in'}
+        <GoogleLogo />
+        {row ? (
+          <span className="text-left leading-tight">
+            Sign in with Google
+            <span className="block text-xs font-normal text-slate-500">Sync notes between devices</span>
+          </span>
+        ) : (
+          'Sign in'
+        )}
       </button>
     );
   }
@@ -79,27 +109,26 @@ export function AccountButton({ variant = 'header' }: { variant?: 'header' | 'ro
       <button
         className={
           row
-            ? 'w-full rounded-lg px-2 py-1.5 flex items-center gap-2.5 text-left text-sm hover:bg-black/5 dark:hover:bg-white/10'
+            ? 'w-full rounded-xl px-2.5 py-2 flex items-center gap-3 text-left text-sm hover:bg-black/5 dark:hover:bg-white/10'
             : 'h-10 pl-1.5 pr-3 rounded-xl ring-1 ring-black/10 dark:ring-white/10 bg-white dark:bg-slate-800 flex items-center gap-2'
         }
         onClick={() => setOpen((o) => !o)}
         title={s.user.email}
       >
-        {s.user.picture ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img src={s.user.picture} alt="" className="h-7 w-7 rounded-full" referrerPolicy="no-referrer" />
-        ) : (
-          <span className="h-7 w-7 rounded-full bg-blue-600 text-white grid place-items-center text-sm font-semibold">
-            {(s.user.name || s.user.email)[0]?.toUpperCase()}
-          </span>
-        )}
         {row ? (
-          <span className="min-w-0 flex-1">
-            <span className="block truncate font-medium">{s.user.name || s.user.email}</span>
-            <SyncBadge />
-          </span>
+          <>
+            <SyncDot />
+            <span className="min-w-0 flex-1 leading-tight">
+              <span className="block truncate font-semibold">{syncLabel(s)}</span>
+              <span className="block truncate text-xs text-slate-500">Last updated {ago(s.lastSync)}</span>
+            </span>
+            <Avatar />
+          </>
         ) : (
-          <SyncBadge compact />
+          <>
+            <Avatar />
+            <SyncBadge compact />
+          </>
         )}
       </button>
       {open && (

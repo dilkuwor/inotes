@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useLiveQuery } from 'dexie-react-hooks';
-import { db, type Folder, type Notebook, type Page } from '@/lib/db';
+import { db, type Folder, type Notebook, type Page, type Template } from '@/lib/db';
 import {
   addNotebookTags,
   createFolder,
@@ -25,7 +25,7 @@ import {
 import { groupNotebooks, rootFolder, type GroupBy } from '@/lib/grouping';
 import { useAccent } from '@/lib/accent';
 import LibrarySidebar, { RECENT_DAYS } from './LibrarySidebar';
-import { exportBackup, importBackup } from '@/lib/files';
+import { exportBackup, importAsNotebook, importBackup } from '@/lib/files';
 import { DESIGNS, setSettings, useSettings } from '@/lib/settings';
 import { useSync } from '@/lib/sync';
 import PageThumb from './PageThumb';
@@ -35,7 +35,20 @@ import Trash from './Trash';
 import {
   BackIcon,
   BookIcon,
+  CanvasIcon,
+  CaretDownIcon,
   CheckIcon,
+  FileIcon,
+  FileImportIcon,
+  FilterIcon,
+  GridIcon,
+  HandwriteIcon,
+  ListIcon,
+  NotebookIcon,
+  PencilIcon,
+  ScanIcon,
+  UploadIcon,
+  ImageIcon,
   ChevronIcon,
   CloseIcon,
   CopyIcon,
@@ -50,6 +63,29 @@ import {
 } from './icons';
 
 type Sort = 'recent' | 'name' | 'manual';
+type Layout = 'grid' | 'list';
+
+const SORTS: [Sort, string, string][] = [
+  ['recent', 'Last edited', 'Recent'],
+  ['name', 'Name', 'Name'],
+  ['manual', 'My order', 'My order'],
+];
+const GROUPS: [GroupBy, string][] = [
+  ['none', 'Nothing'],
+  ['subject', 'Subject'],
+  ['tag', 'Tag'],
+  ['date', 'Date'],
+];
+const TEMPLATES: [Template, string][] = [
+  ['lined', 'Lined'],
+  ['grid', 'Grid'],
+  ['dotted', 'Dotted'],
+  ['cornell', 'Cornell notes'],
+  ['daily', 'Daily planner'],
+  ['weekly', 'Weekly planner'],
+  ['music', 'Music staff'],
+  ['blank', 'Blank'],
+];
 
 function timeAgo(t: number) {
   const s = (Date.now() - t) / 1000;
@@ -264,7 +300,34 @@ export default function Library() {
     setSortState(s);
     localStorage.setItem('inotes.sort', s);
   };
-  const [groupPref, setGroupPref] = useState<GroupBy>('subject');
+  const [groupPref, setGroupPref] = useState<GroupBy>('none');
+  const [layout, setLayoutState] = useState<Layout>('grid');
+  useEffect(() => {
+    if (localStorage.getItem('inotes.layout') === 'list') setLayoutState('list');
+  }, []);
+  const setLayout = (l: Layout) => {
+    setLayoutState(l);
+    localStorage.setItem('inotes.layout', l);
+  };
+  const [sortMenu, setSortMenu] = useState(false);
+  const [groupMenu, setGroupMenu] = useState(false);
+  const [templates, setTemplates] = useState(false);
+  const [help, setHelp] = useState(false);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const importRef = useRef<HTMLInputElement>(null);
+  const scanRef = useRef<HTMLInputElement>(null);
+  // ⌘K / Ctrl+K jumps to search.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        searchRef.current?.focus();
+        searchRef.current?.select();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   useEffect(() => {
     const g = localStorage.getItem('inotes.groupBy') as GroupBy | null;
@@ -300,7 +363,6 @@ export default function Library() {
     setPicked(new Set());
   };
   const [showSettings, setShowSettings] = useState(false);
-  const [viewMenu, setViewMenu] = useState(false);
   const [newMenu, setNewMenu] = useState(false);
   const [cardMenu, setCardMenu] = useState<string | null>(null);
   const [folderMenu, setFolderMenu] = useState<string | null>(null);
@@ -383,6 +445,7 @@ export default function Library() {
   // Views that mix subjects show each notebook's subject under its title.
   const mixed = !folderId && view !== 'unfiled' && groupBy !== 'subject';
   const ids = shown.map((n) => n.id);
+  const noteCount = shown.reduce((sum, n) => sum + (pageInfo?.counts.get(n.id) ?? 0), 0);
 
   const sortable = useSortable(ids, {
     enabled: !needle && !selecting,
@@ -404,11 +467,24 @@ export default function Library() {
     router.push(sp.size ? `/?${sp}` : '/');
   };
 
-  const newNotebook = async (kind: Notebook['kind'] = 'pages') => {
-    const { notebookId, pageId } = await createNotebook(kind === 'canvas' ? 'Untitled canvas' : 'Untitled notebook', kind === 'canvas' ? 'blank' : 'lined', { folderId, kind });
+  const newNotebook = async (kind: Notebook['kind'] = 'pages', template?: Template) => {
+    const { notebookId, pageId } = await createNotebook(kind === 'canvas' ? 'Untitled canvas' : 'Untitled notebook', template ?? (kind === 'canvas' ? 'blank' : 'lined'), { folderId, kind });
     if (view === 'favorites') await db.notebooks.update(notebookId, { favorite: true });
     if (tag) await setNotebookTags(notebookId, [tag]);
     router.push(`/editor?id=${pageId}`);
+  };
+
+  const importFiles = async (files: File[], title?: string) => {
+    if (!files.length) return;
+    setBusy('Importing…');
+    try {
+      const { pageId } = await importAsNotebook(files, { title, folderId }, setBusy);
+      setBusy('');
+      router.push(`/editor?id=${pageId}`);
+    } catch (err) {
+      setBusy(err instanceof Error ? err.message : 'Import failed');
+      setTimeout(() => setBusy(''), 4000);
+    }
   };
 
   const dialogs = () => (
@@ -505,9 +581,8 @@ export default function Library() {
       pinned={settings.librarySidebar}
       onClose={() => setDrawer(false)}
       onCollapse={() => setSettings({ librarySidebar: false })}
-      query={q}
-      onQuery={setQ}
       onSettings={() => setShowSettings((v) => !v)}
+      onHelp={() => setHelp(true)}
       settingsOpen={showSettings}
       onGo={(q) => {
         stopSelecting();
@@ -522,7 +597,7 @@ export default function Library() {
     if (window.matchMedia('(min-width: 1024px)').matches) setSettings({ librarySidebar: !settings.librarySidebar });
     else setDrawer(true);
   };
-  const title = tag ? `#${tag}` : view === 'favorites' ? 'Favorites' : view === 'recent' ? 'Recent' : view === 'unfiled' ? 'Unfiled' : (currentFolder?.name ?? 'All notebooks');
+  const title = tag ? `#${tag}` : view === 'favorites' ? 'Favorites' : view === 'recent' ? 'Recent' : view === 'unfiled' ? 'Unfiled' : (currentFolder?.name ?? 'All Notebooks');
 
   if (view === 'trash')
     return (
@@ -542,98 +617,186 @@ export default function Library() {
     togglePick(nb.id);
   };
 
-  const grid = (list: Notebook[], sortableGrid: boolean) => (
-    <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-x-6 gap-y-8">
-      {list.map((nb, i) => {
-        const draggable = sortableGrid && !selecting;
-        const dragging = draggable && sortable.dragId === nb.id;
-        const showSlot = draggable && reorderable && !!sortable.dragId && !sortable.overDrop;
-        const before = showSlot && sortable.overIndex === ids.indexOf(nb.id);
-        const after = showSlot && sortable.overIndex === ids.length && nb.id === ids.at(-1);
-        const isPicked = picked.has(nb.id);
-        const subject = mixed ? rootFolder(folders, nb.folderId) : undefined;
-        return (
-          <div key={nb.id} className="relative group" {...(draggable ? sortable.itemProps(nb.id) : {})}>
-            {before && <div className="absolute -left-3.5 top-0 bottom-10 w-1 rounded bg-blue-500" />}
-            {after && <div className="absolute -right-3.5 top-0 bottom-10 w-1 rounded bg-blue-500" />}
-            <Link href={openHref(nb)} onClick={(e) => onCardClick(e, nb)} className={`block ${dragging ? 'opacity-30' : ''}`} draggable={false}>
-              <div className={`relative transition-transform ${selecting ? '' : 'group-hover:-translate-y-1'} group-active:scale-95`}>
-                <NotebookCover nb={nb} firstPage={pageInfo?.first.get(nb.id)} className={isPicked ? 'ring-4 ring-blue-500' : ''} />
-                {selecting && (
-                  <span
-                    className={`absolute top-2 left-5 h-7 w-7 grid place-items-center rounded-full shadow ${
-                      isPicked ? 'bg-blue-600 text-white' : 'bg-white/90 ring-2 ring-slate-300'
-                    }`}
-                  >
-                    {isPicked && <CheckIcon size={16} />}
-                  </span>
-                )}
-                {!selecting && <button
-                  className={`absolute top-2 right-2 h-8 w-8 grid place-items-center rounded-full backdrop-blur bg-white/80 shadow-sm ${
-                    nb.favorite ? 'text-amber-500' : 'text-slate-400 opacity-0 group-hover:opacity-100'
-                  }`}
-                  title={nb.favorite ? 'Remove from favorites' : 'Add to favorites'}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    db.notebooks.update(nb.id, { favorite: !nb.favorite });
-                  }}
-                >
-                  <StarIcon size={16} filled={nb.favorite} />
-                </button>}
-              </div>
-            </Link>
-            <div className="mt-3 px-0.5 flex gap-1">
-              <Link href={openHref(nb)} onClick={(e) => onCardClick(e, nb)} className="flex-1 min-w-0" draggable={false}>
-                <div className="display font-semibold text-sm leading-snug line-clamp-2">{nb.title}</div>
-                <div className="text-xs text-slate-500 mt-0.5">
-                  {pageInfo?.counts.get(nb.id) ?? 0} page{pageInfo?.counts.get(nb.id) === 1 ? '' : 's'} · {timeAgo(nb.updatedAt)}
-                </div>
-                {subject && (
-                  <div className="flex items-center gap-1.5 text-xs text-slate-500 mt-0.5 truncate">
-                    <span className="h-2 w-2 rounded-full shrink-0" style={{ background: subject.color ?? '#94a3b8' }} />
-                    {subject.name}
-                  </div>
-                )}
-                {!!nb.tags?.length && <div className="text-xs text-blue-600 dark:text-blue-400 truncate mt-0.5">{nb.tags.map((t) => `#${t}`).join(' ')}</div>}
-              </Link>
-              <div className={`relative ${selecting ? 'invisible' : ''}`}>
-                <button
-                  className="h-7 w-7 grid place-items-center rounded-lg text-slate-500 hover:bg-black/5 dark:hover:bg-white/10"
-                  title="More"
-                  onClick={() => setCardMenu(cardMenu === nb.id ? null : nb.id)}
-                >
-                  <MoreIcon size={16} />
-                </button>
-                {cardMenu === nb.id && (
-                  <>
-                    <div className="fixed inset-0 z-20" onClick={() => setCardMenu(null)} />
-                    <div className={`${card} absolute right-0 top-8 z-30 w-56 p-2 text-sm`} onClick={() => setCardMenu(null)}>
-                      <button className={menuItem} onClick={() => db.notebooks.update(nb.id, { favorite: !nb.favorite })}>
-                        <StarIcon size={18} /> {nb.favorite ? 'Remove from favorites' : 'Add to favorites'}
-                      </button>
-                      <button className={menuItem} onClick={() => setDialog({ kind: 'move', nb })}>
-                        <FolderIcon size={18} /> Move to subject…
-                      </button>
-                      <button className={menuItem} onClick={() => setDialog({ kind: 'tags', nb })}>
-                        <TagIcon size={18} /> Tags…
-                      </button>
-                      <button className={menuItem} onClick={() => duplicateNotebook(nb.id)}>
-                        <CopyIcon size={18} /> Duplicate
-                      </button>
-                      <hr className="border-black/5 dark:border-white/10 my-1" />
-                      <button className={`${menuItem} text-red-600`} onClick={() => trashNotebook(nb.id)}>
-                        <TrashIcon size={18} /> Move to Trash
-                      </button>
-                    </div>
-                  </>
-                )}
-              </div>
-            </div>
+  const meta = (nb: Notebook) => {
+    const n = pageInfo?.counts.get(nb.id) ?? 0;
+    return `${n} page${n === 1 ? '' : 's'} • ${timeAgo(nb.updatedAt)}`;
+  };
+  const KindIcon = ({ nb, size }: { nb: Notebook; size: number }) => {
+    if (nb.kind === 'canvas') return <CanvasIcon size={size} />;
+    if (pageInfo?.first.get(nb.id)?.backgroundId) return <FileImportIcon size={size} />;
+    return <NotebookIcon size={size} />;
+  };
+  const favButton = (nb: Notebook, className: string) => (
+    <button
+      className={`grid place-items-center rounded-full ${nb.favorite ? 'text-amber-400' : 'text-slate-400 hover:text-slate-600'} ${className}`}
+      title={nb.favorite ? 'Remove from favorites' : 'Add to favorites'}
+      onClick={(e) => {
+        e.preventDefault();
+        db.notebooks.update(nb.id, { favorite: !nb.favorite });
+      }}
+    >
+      <StarIcon size={20} filled={nb.favorite} />
+    </button>
+  );
+  const menuFor = (nb: Notebook, trigger: string, vertical = false) => (
+    <div className={`${selecting ? 'invisible' : ''} ${trigger}`}>
+      <button
+        className="h-8 w-8 grid place-items-center rounded-lg text-slate-500 hover:bg-black/5 dark:hover:bg-white/10"
+        title="More"
+        onClick={() => setCardMenu(cardMenu === nb.id ? null : nb.id)}
+      >
+        <MoreIcon size={20} className={vertical ? 'rotate-90' : ''} />
+      </button>
+      {cardMenu === nb.id && (
+        <>
+          <div className="fixed inset-0 z-20" onClick={() => setCardMenu(null)} />
+          <div className={`${card} absolute right-0 top-9 z-30 w-56 p-2 text-sm`} onClick={() => setCardMenu(null)}>
+            <button className={menuItem} onClick={() => db.notebooks.update(nb.id, { favorite: !nb.favorite })}>
+              <StarIcon size={18} /> {nb.favorite ? 'Remove from favorites' : 'Add to favorites'}
+            </button>
+            <button className={menuItem} onClick={() => setDialog({ kind: 'move', nb })}>
+              <FolderIcon size={18} /> Move to subject…
+            </button>
+            <button className={menuItem} onClick={() => setDialog({ kind: 'tags', nb })}>
+              <TagIcon size={18} /> Tags…
+            </button>
+            <button className={menuItem} onClick={() => duplicateNotebook(nb.id)}>
+              <CopyIcon size={18} /> Duplicate
+            </button>
+            <hr className="border-black/5 dark:border-white/10 my-1" />
+            <button className={`${menuItem} text-red-600`} onClick={() => trashNotebook(nb.id)}>
+              <TrashIcon size={18} /> Move to Trash
+            </button>
           </div>
-        );
-      })}
+        </>
+      )}
     </div>
   );
+  const pickMark = (nb: Notebook, className: string) =>
+    selecting && (
+      <span
+        className={`pointer-events-none absolute z-10 h-7 w-7 grid place-items-center rounded-full shadow ${picked.has(nb.id) ? 'bg-blue-600 text-white' : 'bg-white/90 ring-2 ring-slate-300'} ${className}`}
+      >
+        {picked.has(nb.id) && <CheckIcon size={16} />}
+      </span>
+    );
+  const surface = 'rounded-2xl bg-white dark:bg-slate-800 shadow-sm ring-1 ring-black/[.06] dark:ring-white/10';
+
+  /** Notebooks as cards ('cover' shows a preview of the first page) or as list rows. */
+  const grid = (list: Notebook[], sortableGrid: boolean, style: 'cover' | 'compact' = 'compact') => {
+    const asList = layout === 'list';
+    return (
+      <div className={asList ? `${surface} divide-y divide-black/5 dark:divide-white/10` : 'grid grid-cols-[repeat(auto-fill,minmax(230px,1fr))] gap-5'}>
+        {list.map((nb) => {
+          const draggable = sortableGrid && !selecting;
+          const dragging = draggable && sortable.dragId === nb.id;
+          const showSlot = draggable && reorderable && !!sortable.dragId && !sortable.overDrop;
+          const before = showSlot && sortable.overIndex === ids.indexOf(nb.id);
+          const after = showSlot && sortable.overIndex === ids.length && nb.id === ids.at(-1);
+          const isPicked = picked.has(nb.id);
+          const subject = mixed ? rootFolder(folders, nb.folderId) : undefined;
+          const first = pageInfo?.first.get(nb.id);
+          const drag = draggable ? sortable.itemProps(nb.id) : {};
+          const link = (cls: string, children: React.ReactNode) => (
+            <Link href={openHref(nb)} onClick={(e) => onCardClick(e, nb)} className={cls} draggable={false}>
+              {children}
+            </Link>
+          );
+          const spine = (
+            <span
+              className="nb-spine absolute left-0 inset-y-0 w-5"
+              style={{ backgroundColor: nb.color, backgroundImage: 'linear-gradient(90deg, rgba(0,0,0,.18), rgba(255,255,255,.12) 45%, rgba(0,0,0,.08))' }}
+            />
+          );
+          const rings = (
+            <span className="nb-rings" aria-hidden>
+              {Array.from({ length: style === 'cover' ? 7 : 6 }, (_, i) => (
+                <i key={i} />
+              ))}
+            </span>
+          );
+          const subjectChip = subject && (
+            <span className="inline-flex items-center gap-1.5 text-xs text-slate-500 truncate">
+              <span className="h-2 w-2 rounded-full shrink-0" style={{ background: subject.color ?? '#94a3b8' }} />
+              {subject.name}
+            </span>
+          );
+
+          if (asList)
+            return (
+              <div key={nb.id} className={`relative group flex items-center gap-4 pl-6 pr-3 py-3 ${dragging ? 'opacity-30' : ''} ${isPicked ? 'bg-blue-600/10' : ''}`} {...drag}>
+                {before && <div className="absolute left-0 right-0 -top-px h-0.5 bg-blue-500" />}
+                <span className="absolute left-0 inset-y-2 w-1.5 rounded-r" style={{ backgroundColor: nb.color }} />
+                {pickMark(nb, 'left-3 top-1/2 -translate-y-1/2')}
+                {link(
+                  `flex flex-1 min-w-0 items-center gap-4 ${selecting ? 'pl-8' : ''}`,
+                  <>
+                    <span className="text-slate-500 shrink-0">
+                      <KindIcon nb={nb} size={26} />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="display block truncate font-semibold">{nb.title}</span>
+                      {!!nb.tags?.length && <span className="block truncate text-xs text-blue-600 dark:text-blue-400">{nb.tags.map((t) => `#${t}`).join(' ')}</span>}
+                    </span>
+                    <span className="hidden md:block w-40 truncate">{subjectChip}</span>
+                    <span className="hidden sm:block w-48 text-right text-sm text-slate-500 tabular-nums">{meta(nb)}</span>
+                  </>,
+                )}
+                {favButton(nb, `h-9 w-9 ${nb.favorite ? '' : 'opacity-0 group-hover:opacity-100'}`)}
+                {menuFor(nb, 'relative')}
+              </div>
+            );
+
+          return (
+            <div key={nb.id} className="relative group pl-2" {...drag}>
+              {before && <div className="absolute -left-3 top-0 bottom-0 w-1 rounded bg-blue-500" />}
+              {after && <div className="absolute -right-3 top-0 bottom-0 w-1 rounded bg-blue-500" />}
+              <div
+                className={`nb-cover relative overflow-hidden ${surface} rounded-l-md transition ${selecting ? '' : 'group-hover:-translate-y-0.5 group-hover:shadow-lg'} group-active:scale-[.98] ${
+                  dragging ? 'opacity-30' : ''
+                } ${isPicked ? 'ring-4 ring-blue-500' : ''} ${style === 'compact' ? 'nb-paper' : ''}`}
+                style={style === 'compact' ? ({ '--nb': nb.color } as React.CSSProperties) : undefined}
+              >
+                {spine}
+                {pickMark(nb, 'left-8 top-3')}
+                {style === 'cover'
+                  ? link(
+                      'block pl-5',
+                      <>
+                        <div className="relative h-32 overflow-hidden border-b border-black/5 dark:border-white/10 bg-slate-50 dark:bg-slate-700">
+                          {first && <PageThumb page={first} scale={0.3} className="w-full" />}
+                        </div>
+                        <div className="px-4 pt-3 pb-4 pr-12">
+                          <div className="display truncate text-base font-semibold">{nb.title}</div>
+                          <div className="mt-0.5 truncate text-sm text-slate-500">{meta(nb)}</div>
+                          {subjectChip && <div className="mt-1">{subjectChip}</div>}
+                        </div>
+                      </>,
+                    )
+                  : link(
+                      'flex h-40 flex-col pl-10 pr-4 py-4',
+                      <>
+                        <span className="flex items-center gap-2 pr-8 text-slate-500">
+                          <KindIcon nb={nb} size={32} />
+                          {subjectChip}
+                        </span>
+                        <span className="display mt-auto truncate text-[17px] font-semibold">{nb.title}</span>
+                        <span className="mt-0.5 truncate pr-8 text-sm text-slate-500">{meta(nb)}</span>
+                      </>,
+                    )}
+                {!selecting &&
+                  (style === 'cover'
+                    ? favButton(nb, 'absolute top-2 right-2 h-9 w-9 drop-shadow-[0_1px_1px_rgba(255,255,255,.9)]')
+                    : favButton(nb, `absolute bottom-3 right-3 h-9 w-9 ${nb.favorite ? '' : 'opacity-0 group-hover:opacity-100'}`))}
+              </div>
+              {rings}
+              {menuFor(nb, style === 'cover' ? 'absolute bottom-3 right-2' : 'absolute top-3 right-3', style === 'cover')}
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
 
   const sectionTitle = 'text-xs font-semibold uppercase tracking-wider text-slate-500 mb-4';
   const bulkBtn = 'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-40';
@@ -643,15 +806,15 @@ export default function Library() {
   return (
     <div className="flex min-h-full">
     {sidebar}
-    <main className="flex-1 min-w-0 w-full max-w-[1800px] mx-auto px-6 lg:px-10 pb-28 pt-[max(2rem,env(safe-area-inset-top))]">
+    <main className="lib-main relative isolate flex-1 min-w-0 w-full max-w-[1800px] mx-auto px-6 lg:px-10 pb-28 pt-[max(2rem,env(safe-area-inset-top))]">
       <SignInResult />
-      <header className="flex flex-wrap items-center gap-3 mb-6">
+      <header className="flex flex-wrap items-center gap-x-3 gap-y-4 mb-8">
         <button
-          className={`h-10 w-10 -ml-2 grid place-items-center shrink-0 rounded-xl text-slate-500 hover:bg-black/5 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white ${settings.librarySidebar ? 'lg:hidden' : ''}`}
+          className={`h-11 w-11 -ml-2 grid place-items-center shrink-0 rounded-xl text-slate-500 hover:bg-black/5 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white ${settings.librarySidebar ? 'lg:hidden' : ''}`}
           onClick={toggleSidebar}
           title="Show sidebar"
         >
-          <SidebarIcon size={20} />
+          <SidebarIcon size={22} />
         </button>
         <div className="mr-auto min-w-0">
           {folderId && (
@@ -666,101 +829,164 @@ export default function Library() {
               ))}
             </nav>
           )}
-          <h1 className="display flex items-center gap-2.5 text-3xl font-bold tracking-tight truncate">
-            {currentFolder && <span className="h-4 w-4 rounded-full shrink-0" style={{ background: currentFolder.color ?? '#94a3b8' }} />}
+          <h1 className="display flex items-center gap-3 text-[34px] leading-tight font-bold tracking-tight truncate">
+            {currentFolder && (
+              <span className="shrink-0" style={{ color: currentFolder.color ?? '#94a3b8' }}>
+                <FolderIcon size={32} filled />
+              </span>
+            )}
             {title}
           </h1>
           {all && (
-            <p className="text-sm text-slate-500 mt-0.5">
-              {shown.length} notebook{shown.length === 1 ? '' : 's'}
-              {!!subfolders.length && ` · ${subfolders.length} sub-subject${subfolders.length === 1 ? '' : 's'}`}
+            <p className="text-[15px] text-slate-500 mt-1">
+              {shown.length} notebook{shown.length === 1 ? '' : 's'} • {noteCount} note{noteCount === 1 ? '' : 's'}
+              {!!subfolders.length && ` • ${subfolders.length} sub-subject${subfolders.length === 1 ? '' : 's'}`}
             </p>
           )}
         </div>
-        <label className={`relative flex items-center ${settings.librarySidebar ? 'lg:hidden' : ''}`}>
-          <SearchIcon size={16} className="absolute left-3 text-slate-400 pointer-events-none" />
+        <label className="relative flex items-center order-last w-full lg:order-none lg:w-auto">
+          <SearchIcon size={20} className="absolute left-4 text-slate-500 pointer-events-none" />
           <input
+            ref={searchRef}
             type="search"
-            placeholder="Search"
+            placeholder="Search notes, tags, or content…"
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            className="w-40 sm:w-52 h-10 rounded-xl bg-black/5 dark:bg-white/10 pl-9 pr-3 text-sm outline-none focus:ring-2 focus:ring-blue-500"
+            className="w-full lg:w-72 xl:w-[400px] h-12 rounded-2xl bg-white/90 dark:bg-slate-800 ring-1 ring-black/[.06] dark:ring-white/10 shadow-sm pl-12 pr-16 text-[15px] outline-none focus:ring-2 focus:ring-blue-500 placeholder:text-slate-500"
           />
-        </label>
-        <div className="relative">
-          <button className={`${plainBtn} ${viewMenu ? 'bg-black/5 dark:bg-white/10' : ''}`} onClick={() => setViewMenu((v) => !v)} title="Group and sort">
-            View <ChevronIcon size={14} className="rotate-90" />
-          </button>
-          {viewMenu && (
-            <>
-              <div className="fixed inset-0 z-20" onClick={() => setViewMenu(false)} />
-              <div className={`${card} absolute right-0 top-12 z-30 w-56 p-2 text-sm`}>
-                <div className="px-2 pt-1 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">Group by</div>
-                {(['none', 'subject', 'tag', 'date'] as GroupBy[]).map((g) => {
-                  const off = !groupChoices.includes(g) || !!needle;
-                  return (
-                    <button key={g} className={`${menuItem} disabled:opacity-40`} disabled={off} onClick={() => setGroupBy(g)}>
-                      <span className="w-4 text-blue-600">{groupBy === g && <CheckIcon size={16} />}</span>
-                      {g === 'none' ? 'Nothing' : g[0].toUpperCase() + g.slice(1)}
-                    </button>
-                  );
-                })}
-                {view !== 'recent' && (
-                  <>
-                    <hr className="border-black/5 dark:border-white/10 my-1" />
-                    <div className="px-2 pt-1 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">Sort by</div>
-                    {(
-                      [
-                        ['recent', 'Last edited'],
-                        ['name', 'Name'],
-                        ['manual', 'My order'],
-                      ] as [Sort, string][]
-                    ).map(([v, label]) => (
-                      <button key={v} className={menuItem} onClick={() => setSort(v)}>
-                        <span className="w-4 text-blue-600">{sort === v && <CheckIcon size={16} />}</span>
-                        {label}
-                      </button>
-                    ))}
-                  </>
-                )}
-              </div>
-            </>
+          {!q && (
+            <kbd className="pointer-events-none absolute right-3 hidden lg:block rounded-md bg-slate-100 dark:bg-slate-700 px-2 py-0.5 font-sans text-xs text-slate-500">⌘ K</kbd>
           )}
+        </label>
+        <div className="flex h-12 rounded-2xl bg-white/90 dark:bg-slate-800 ring-1 ring-black/[.06] dark:ring-white/10 shadow-sm p-1" role="group" aria-label="Layout">
+          {(['grid', 'list'] as Layout[]).map((l) => (
+            <button
+              key={l}
+              title={l === 'grid' ? 'Grid' : 'List'}
+              aria-pressed={layout === l}
+              className={`w-11 grid place-items-center rounded-xl ${layout === l ? 'bg-blue-600/10 text-blue-600 dark:text-blue-400' : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'}`}
+              onClick={() => setLayout(l)}
+            >
+              {l === 'grid' ? <GridIcon size={22} /> : <ListIcon size={22} />}
+            </button>
+          ))}
         </div>
-        <button className={`${plainBtn} ${selecting ? 'text-blue-600' : ''}`} onClick={() => (selecting ? stopSelecting() : setSelecting(true))}>
-          {selecting ? 'Done' : 'Select'}
-        </button>
-        <div className="relative">
+        <div className="relative flex">
           <button
-            className="h-10 pl-3 pr-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold flex items-center gap-1.5 shadow-sm active:scale-95"
-            onClick={() => setNewMenu((m) => !m)}
+            className="h-12 pl-4 pr-4 rounded-l-2xl bg-blue-600 hover:bg-blue-700 text-white text-[15px] font-semibold flex items-center gap-2 shadow-md shadow-blue-600/25 active:scale-95"
+            onClick={() => newNotebook('pages', 'blank')}
           >
-            <PlusIcon size={18} /> New
+            <PlusIcon size={20} /> New
+          </button>
+          <button
+            className="h-12 w-11 grid place-items-center rounded-r-2xl bg-blue-600 hover:bg-blue-700 text-white border-l border-white/25 shadow-md shadow-blue-600/25"
+            title="More ways to start"
+            aria-expanded={newMenu}
+            onClick={() => {
+              setNewMenu((m) => !m);
+              setTemplates(false);
+            }}
+          >
+            <CaretDownIcon size={18} />
           </button>
           {newMenu && (
             <>
               <div className="fixed inset-0 z-20" onClick={() => setNewMenu(false)} />
-              <div className={`${card} absolute right-0 top-12 z-30 w-60 p-2 text-sm`} onClick={() => setNewMenu(false)}>
-                <button className={menuItem} onClick={() => newNotebook('pages')}>
-                  <BookIcon size={18} />
-                  <span>
-                    Notebook<span className="block text-xs text-slate-500">Pages you flip through</span>
-                  </span>
+              <div className={`${card} absolute right-0 top-14 z-30 w-64 p-2 text-[15px]`} onClick={() => setNewMenu(false)}>
+                <button className={menuItem} onClick={() => newNotebook('pages', 'blank')}>
+                  <FileIcon size={20} /> Blank Note
                 </button>
+                <button className={menuItem} onClick={() => newNotebook('pages', 'lined')}>
+                  <HandwriteIcon size={20} /> Handwritten Note
+                </button>
+                <button
+                  className={menuItem}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setTemplates((t) => !t);
+                  }}
+                >
+                  <GridIcon size={20} /> From Template
+                  <ChevronIcon size={16} className={`ml-auto text-slate-400 transition-transform ${templates ? 'rotate-90' : ''}`} />
+                </button>
+                {templates && (
+                  <div className="ml-8 mb-1 border-l border-black/10 dark:border-white/10 pl-2">
+                    {TEMPLATES.map(([t, label]) => (
+                      <button key={t} className={`${menuItem} py-1.5 text-sm`} onClick={() => newNotebook('pages', t)}>
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <button className={menuItem} onClick={() => importRef.current?.click()}>
+                  <UploadIcon size={20} /> Import File
+                </button>
+                <button className={menuItem} onClick={() => scanRef.current?.click()}>
+                  <ScanIcon size={20} /> Scan Document
+                </button>
+                <hr className="border-black/5 dark:border-white/10 my-1" />
                 <button className={menuItem} onClick={() => newNotebook('canvas')}>
-                  <PlusIcon size={18} />
-                  <span>
-                    Canvas<span className="block text-xs text-slate-500">One page that grows as you write</span>
-                  </span>
+                  <CanvasIcon size={20} /> Infinite Canvas
                 </button>
                 <button className={menuItem} onClick={() => setDialog({ kind: 'newFolder', parentId: folderId })}>
-                  <FolderIcon size={18} /> {folderId ? 'Sub-subject' : 'Subject'}
+                  <FolderIcon size={20} /> {folderId ? 'New Sub-subject' : 'New Subject'}
                 </button>
               </div>
             </>
           )}
         </div>
       </header>
+
+      {isHome && !needle && !selecting && (
+        <div className="grid grid-cols-2 xl:grid-cols-4 gap-4 mb-10">
+          {(
+            [
+              { title: 'New Note', sub: 'Blank note', Icon: PencilIcon, tone: 'bg-violet-50 ring-violet-100 dark:bg-violet-500/10 dark:ring-violet-400/20', ic: 'text-violet-600 dark:text-violet-300', go: () => newNotebook('pages', 'blank') },
+              { title: 'Handwrite', sub: 'Use Apple Pencil', Icon: HandwriteIcon, tone: 'bg-orange-50 ring-orange-100 dark:bg-orange-500/10 dark:ring-orange-400/20', ic: 'text-orange-500 dark:text-orange-300', go: () => newNotebook('pages', 'lined') },
+              { title: 'Import', sub: 'PDF or image', Icon: ImageIcon, tone: 'bg-sky-50 ring-sky-100 dark:bg-sky-500/10 dark:ring-sky-400/20', ic: 'text-sky-600 dark:text-sky-300', go: () => importRef.current?.click() },
+              { title: 'Scan', sub: 'Document to note', Icon: ScanIcon, tone: 'bg-emerald-50 ring-emerald-100 dark:bg-emerald-500/10 dark:ring-emerald-400/20', ic: 'text-emerald-600 dark:text-emerald-300', go: () => scanRef.current?.click() },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.title}
+              className={`flex items-center gap-4 rounded-2xl px-5 py-5 text-left ring-1 transition hover:-translate-y-0.5 hover:shadow-md active:scale-[.98] ${t.tone}`}
+              onClick={t.go}
+            >
+              <span className={`shrink-0 ${t.ic}`}>
+                <t.Icon size={36} />
+              </span>
+              <span className="min-w-0">
+                <span className="block font-semibold text-base">{t.title}</span>
+                <span className="block text-sm text-slate-500 truncate">{t.sub}</span>
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+      <input
+        ref={importRef}
+        type="file"
+        accept="application/pdf,.pdf,image/*"
+        multiple
+        hidden
+        onChange={(e) => {
+          const files = [...(e.target.files ?? [])];
+          e.target.value = '';
+          importFiles(files);
+        }}
+      />
+      <input
+        ref={scanRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        hidden
+        onChange={(e) => {
+          const files = [...(e.target.files ?? [])];
+          e.target.value = '';
+          importFiles(files, `Scan ${new Date().toLocaleDateString()}`);
+        }}
+      />
 
       <SafetyBanners hasNotes={live.length > 0} />
 
@@ -938,26 +1164,75 @@ export default function Library() {
         </section>
       )}
 
-      {favorites.length > 0 && (
+      {favorites.length > 0 && !selecting && (
         <section className="mb-12">
-          <h2 className={sectionTitle}>Favorites</h2>
-          {grid(favorites, false)}
+          <div className="mb-4 flex items-center gap-2.5">
+            <StarIcon size={26} filled className="text-amber-400" />
+            <h2 className="display text-xl font-bold mr-auto">Favorites</h2>
+            <button className="flex items-center gap-1.5 rounded-lg px-2 py-1 text-[15px] text-slate-600 dark:text-slate-300 hover:bg-black/5 dark:hover:bg-white/10" onClick={() => go({ view: 'favorites' })}>
+              View All <BackIcon size={16} className="rotate-180" />
+            </button>
+          </div>
+          {grid(favorites, false, 'cover')}
         </section>
       )}
 
-      {shown.length > 0 && groupBy === 'none' && (
-        <section>
-          <h2 className={sectionTitle}>
-            {needle ? 'Notebooks' : favorites.length ? 'All notebooks' : ''}
-            {!needle && !selecting && (
-              <span className="normal-case tracking-normal font-normal text-slate-400">
-                {favorites.length ? ' · ' : ''}hold a notebook to drag it onto a subject{reorderable ? ' or a new spot' : ''}
-              </span>
-            )}
-          </h2>
-          {grid(shown, true)}
-        </section>
+      {shown.length > 0 && (
+        <div className="mb-4 flex flex-wrap items-center gap-2.5">
+          <BookIcon size={26} className="text-slate-600 dark:text-slate-300" />
+          <h2 className="display text-xl font-bold mr-auto">{needle ? 'Notebooks' : isHome ? 'All Notebooks' : 'Notebooks'}</h2>
+          {view !== 'recent' && !needle && (
+            <div className="relative">
+              <button className={`${plainBtn} ${sortMenu ? 'bg-black/5 dark:bg-white/10' : ''}`} onClick={() => setSortMenu((v) => !v)}>
+                Sort: {SORTS.find(([v]) => v === sort)?.[2]} <CaretDownIcon size={14} />
+              </button>
+              {sortMenu && (
+                <>
+                  <div className="fixed inset-0 z-20" onClick={() => setSortMenu(false)} />
+                  <div className={`${card} absolute right-0 top-11 z-30 w-52 p-2 text-sm`} onClick={() => setSortMenu(false)}>
+                    {SORTS.map(([v, label]) => (
+                      <button key={v} className={menuItem} onClick={() => setSort(v)}>
+                        <span className="w-4 text-blue-600">{sort === v && <CheckIcon size={16} />}</span>
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+          {!needle && (
+            <div className="relative">
+              <button
+                className={`h-10 w-10 grid place-items-center rounded-xl ${groupBy !== 'none' || groupMenu ? 'bg-blue-600/10 text-blue-600 dark:text-blue-400' : 'text-slate-600 dark:text-slate-300 hover:bg-black/5 dark:hover:bg-white/10'}`}
+                title="Group notebooks"
+                onClick={() => setGroupMenu((v) => !v)}
+              >
+                <FilterIcon size={20} />
+              </button>
+              {groupMenu && (
+                <>
+                  <div className="fixed inset-0 z-20" onClick={() => setGroupMenu(false)} />
+                  <div className={`${card} absolute right-0 top-11 z-30 w-52 p-2 text-sm`} onClick={() => setGroupMenu(false)}>
+                    <div className="px-2 pt-1 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">Group by</div>
+                    {GROUPS.map(([g, label]) => (
+                      <button key={g} className={`${menuItem} disabled:opacity-40`} disabled={!groupChoices.includes(g)} onClick={() => setGroupBy(g)}>
+                        <span className="w-4 text-blue-600">{groupBy === g && <CheckIcon size={16} />}</span>
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+          <button className={`${plainBtn} ${selecting ? 'text-blue-600 dark:text-blue-400' : ''}`} onClick={() => (selecting ? stopSelecting() : setSelecting(true))}>
+            {selecting ? 'Done' : 'Select'}
+          </button>
+        </div>
       )}
+
+      {shown.length > 0 && groupBy === 'none' && grid(shown, true)}
 
       {shown.length > 0 &&
         groupBy !== 'none' &&
@@ -965,27 +1240,63 @@ export default function Library() {
           const closed = collapsed.has(g.key);
           const fid = g.key.startsWith('f:') ? g.key.slice(2) : g.key === 'unfiled' ? 'root' : undefined;
           return (
-            <section key={g.key} className="mb-10">
-              <h2
+            <section key={g.key} className="mb-8">
+              <h3
                 data-drop-id={fid}
-                className={`-mx-2 mb-4 flex items-center gap-2 rounded-lg px-2 py-1 ${fid && sortable.overDrop === fid ? 'ring-2 ring-blue-500 bg-blue-500/10' : ''}`}
+                className={`-mx-2 mb-3 flex items-center gap-2 rounded-lg px-2 py-1 ${fid && sortable.overDrop === fid ? 'ring-2 ring-blue-500 bg-blue-500/10' : ''}`}
               >
                 <button className="flex items-center gap-2 text-left" onClick={() => toggleGroup(g.key)}>
                   <ChevronIcon size={16} className={`text-slate-400 transition-transform ${closed ? '' : 'rotate-90'}`} />
-                  {g.color && <span className="h-3 w-3 rounded-full" style={{ background: g.color }} />}
+                  {g.color &&
+                    (fid && fid !== 'root' ? (
+                      <span style={{ color: g.color }}>
+                        <FolderIcon size={20} filled />
+                      </span>
+                    ) : (
+                      <span className="h-3 w-3 rounded-full" style={{ background: g.color }} />
+                    ))}
                   <span className="display text-base font-semibold">{g.label}</span>
                   <span className="text-sm text-slate-400">{g.notebooks.length}</span>
                 </button>
                 {g.key.startsWith('f:') && (
-                  <button className="ml-auto text-xs text-blue-600 dark:text-blue-400" onClick={() => go({ folder: g.key.slice(2) })}>
+                  <button className="ml-auto text-sm text-blue-600 dark:text-blue-400" onClick={() => go({ folder: g.key.slice(2) })}>
                     Open
                   </button>
                 )}
-              </h2>
+              </h3>
               {!closed && grid(g.notebooks, true)}
             </section>
           );
         })}
+
+      {busy && !showSettings && (
+        <div className={`${card} fixed bottom-[max(1.5rem,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-40 px-4 py-2.5 text-sm`}>{busy}</div>
+      )}
+
+      {help && (
+        <Dialog title="Help & Feedback" onClose={() => setHelp(false)}>
+          <ul className="space-y-3 text-sm">
+            <li>
+              <b>Write</b> with Apple Pencil. Rest your hand on the screen; it won’t draw or scroll.
+            </li>
+            <li>
+              <b>Scroll and zoom</b> with one or two fingers.
+            </li>
+            <li>
+              <b>Snap shapes:</b> hold the Pencil still at the end of a line, circle or box.
+            </li>
+            <li>
+              <b>Organize</b> notebooks into subjects in the sidebar: hold a notebook and drag it onto one.
+            </li>
+            <li>
+              <b>Search</b> with ⌘K: titles, tags, typed text and (with AI on) your handwriting.
+            </li>
+            <li>
+              <b>Undo / redo</b> with ⌘Z and ⇧⌘Z, or the arrows in the toolbar.
+            </li>
+          </ul>
+        </Dialog>
+      )}
 
       {selecting && (
         <div className={`${card} fixed bottom-[max(1.5rem,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-40 flex flex-wrap items-center justify-center gap-1 px-3 py-2 text-sm`}>

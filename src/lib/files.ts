@@ -1,7 +1,7 @@
 import { db } from './db';
 import { PAGE_W, drawImageItem, drawPaper, drawStroke, drawTextItem, pageH, pageW } from './ink';
 import type { Item, Page, Stroke } from './db';
-import { addImageAsset, addPage, getPages } from './repo';
+import { addImageAsset, addPage, createNotebook, getPages } from './repo';
 import { setSettings } from './settings';
 
 export function download(blob: Blob, filename: string) {
@@ -93,7 +93,13 @@ export async function exportNotebookPDF(notebookId: string) {
 }
 
 /** Import every page of a PDF as a new note page with the PDF page as background. */
-export async function importPdf(notebookId: string, file: File, onProgress?: (done: number, total: number) => void) {
+export async function importPdf(
+  notebookId: string,
+  file: File,
+  onProgress?: (done: number, total: number) => void,
+  /** Put the first PDF page on this existing (empty) page instead of adding one. */
+  firstPageId?: string,
+) {
   const pdfjs = await import('pdfjs-dist');
   pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).toString();
   const task = pdfjs.getDocument({ data: new Uint8Array(await file.arrayBuffer()) });
@@ -108,11 +114,47 @@ export async function importPdf(notebookId: string, file: File, onProgress?: (do
     const params = { canvasContext: canvas.getContext('2d')!, canvas, viewport };
     await page.render(params as Parameters<typeof page.render>[0]).promise;
     const asset = await addImageAsset(await canvasToBlob(canvas, 'image/jpeg', 0.85));
-    await addPage(notebookId, 'blank', asset.id);
+    if (i === 1 && firstPageId) await db.pages.update(firstPageId, { template: 'blank', backgroundId: asset.id, updatedAt: Date.now() });
+    else await addPage(notebookId, 'blank', asset.id);
     page.cleanup();
     onProgress?.(i, pdf.numPages);
   }
   await task.destroy();
+}
+
+/** A photo, shrunk so a 12-megapixel camera shot doesn't bloat the notebook. */
+async function photoBlob(file: File) {
+  const bmp = await createImageBitmap(file);
+  const scale = Math.min(1, (PAGE_W * 2) / bmp.width);
+  const c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * scale);
+  c.height = Math.round(bmp.height * scale);
+  c.getContext('2d')!.drawImage(bmp, 0, 0, c.width, c.height);
+  bmp.close();
+  return canvasToBlob(c, 'image/jpeg', 0.85);
+}
+
+/**
+ * New notebook from files: each PDF page and each photo becomes a page you can write on.
+ * Returns the new notebook's first page.
+ */
+export async function importAsNotebook(files: File[], opts: { title?: string; folderId?: string } = {}, onProgress?: (msg: string) => void) {
+  const title = opts.title ?? files[0].name.replace(/\.[^.]+$/, '');
+  const { notebookId, pageId } = await createNotebook(title || 'Imported', 'blank', { folderId: opts.folderId });
+  let first: string | undefined = pageId;
+  for (const [n, f] of files.entries()) {
+    const tag = files.length > 1 ? ` (${n + 1}/${files.length})` : '';
+    if (f.type === 'application/pdf' || /\.pdf$/i.test(f.name)) {
+      await importPdf(notebookId, f, (done, total) => onProgress?.(`Importing PDF${tag}… ${done}/${total}`), first);
+    } else {
+      onProgress?.(`Importing image${tag}…`);
+      const asset = await addImageAsset(await photoBlob(f));
+      if (first) await db.pages.update(first, { template: 'blank', backgroundId: asset.id, updatedAt: Date.now() });
+      else await addPage(notebookId, 'blank', asset.id);
+    }
+    first = undefined;
+  }
+  return { notebookId, pageId };
 }
 
 // ---------- Backup ----------
