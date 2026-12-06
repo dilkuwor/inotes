@@ -33,6 +33,7 @@ import { aiBlocker, makeFlashcards, summarizePages, transcribePage } from '@/lib
 import { useSync } from '@/lib/sync';
 import { TEMPLATES } from '@/lib/templates';
 import { SECTION_COLORS, hasSections, sectionsOf } from '@/lib/sections';
+import { useAccent } from '@/lib/accent';
 import PageThumb from './PageThumb';
 import { Dialog, FolderPicker, TagEditor, menuItem } from './Library';
 import { moveTo, useSortable } from './useSortable';
@@ -160,6 +161,7 @@ export default function NotebookView({ notebookId }: { notebookId: string }) {
       reorderAfterDrag(notebookId, moveTo(ids, id, t.index), id);
     },
   });
+  useAccent(folders.find((f) => f.id === notebook?.folderId)?.color ?? notebook?.color);
   const sections = sectionsOf(pages ?? []);
   const sectioned = hasSections(pages ?? []);
   const stopSelecting = () => {
@@ -230,7 +232,7 @@ export default function NotebookView({ notebookId }: { notebookId: string }) {
               if (title !== notebook?.title) db.notebooks.update(notebookId, { title, updatedAt: Date.now() });
             }}
             onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-            className="w-full text-3xl font-bold tracking-tight bg-transparent rounded-lg -mx-1 px-1 outline-none focus:ring-2 focus:ring-blue-500"
+            className="display w-full text-3xl font-bold tracking-tight bg-transparent rounded-lg -mx-1 px-1 outline-none focus:ring-2 focus:ring-blue-500"
           />
           <p className="text-sm text-slate-500 mt-1">
             {pages?.length ?? 0} page{pages?.length === 1 ? '' : 's'}
@@ -394,7 +396,7 @@ export default function NotebookView({ notebookId }: { notebookId: string }) {
             {sec.startId && (
               <header className="relative flex items-center gap-3 mb-5 pb-2 border-b-2" style={{ borderColor: sec.color }}>
                 <span className="h-4 w-4 rounded" style={{ background: sec.color }} />
-                <h2 className="text-lg font-semibold truncate">{sec.name}</h2>
+                <h2 className="display text-lg font-semibold truncate">{sec.name}</h2>
                 <span className="text-sm text-slate-400">
                   {sec.pages.length} page{sec.pages.length === 1 ? '' : 's'}
                 </span>

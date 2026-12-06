@@ -23,12 +23,13 @@ import {
   trashNotebooks,
 } from '@/lib/repo';
 import { groupNotebooks, rootFolder, type GroupBy } from '@/lib/grouping';
+import { useAccent } from '@/lib/accent';
 import LibrarySidebar, { RECENT_DAYS } from './LibrarySidebar';
 import { exportBackup, importBackup } from '@/lib/files';
-import { setSettings, useSettings } from '@/lib/settings';
+import { DESIGNS, setSettings, useSettings } from '@/lib/settings';
 import { useSync } from '@/lib/sync';
 import PageThumb from './PageThumb';
-import { AccountButton, SafetyBanners, SignInResult, StoragePersistence } from './Account';
+import { SafetyBanners, SignInResult, StoragePersistence } from './Account';
 import { moveTo, useSortable } from './useSortable';
 import Trash from './Trash';
 import {
@@ -42,8 +43,6 @@ import {
   MoreIcon,
   PlusIcon,
   SearchIcon,
-  SelectIcon,
-  SettingsIcon,
   SidebarIcon,
   StarIcon,
   TagIcon,
@@ -61,11 +60,30 @@ function timeAgo(t: number) {
   return new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 }
 
+/** Switches the app's look (Classic / Paper / Minimal / Vivid). */
+function DesignPicker() {
+  const { design } = useSettings();
+  return (
+    <div className="inline-flex rounded-xl p-1 text-xs font-medium bg-black/5 dark:bg-white/10">
+      {DESIGNS.map((d) => (
+        <button
+          key={d.id}
+          title={d.hint}
+          className={`rounded-lg px-2.5 py-1.5 ${design === d.id ? 'bg-blue-600 text-white shadow-sm' : 'text-slate-600 dark:text-slate-300 hover:bg-black/5 dark:hover:bg-white/10'}`}
+          onClick={() => setSettings({ design: d.id })}
+        >
+          {d.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export function NotebookCover({ nb, firstPage, className = '' }: { nb: Notebook; firstPage?: Page; className?: string }) {
   return (
-    <div className={`relative aspect-[3/4] rounded-r-xl rounded-l-md overflow-hidden shadow-md ring-1 ring-black/10 bg-white ${className}`}>
+    <div className={`nb-cover relative aspect-[3/4] rounded-r-xl rounded-l-md overflow-hidden shadow-md ring-1 ring-black/10 bg-white ${className}`}>
       {firstPage && <PageThumb page={firstPage} scale={0.25} className="absolute inset-0 w-full h-full" />}
-      <div className="absolute left-0 top-0 bottom-0 w-3" style={{ background: nb.color }} />
+      <div className="nb-spine absolute left-0 top-0 bottom-0 w-3" style={{ backgroundColor: nb.color }} />
       <div className="absolute left-3 top-0 bottom-0 w-px bg-black/10" />
       {nb.kind === 'canvas' && (
         <span className="absolute bottom-2 right-2 rounded-md bg-black/60 text-white text-[10px] font-semibold px-1.5 py-0.5">CANVAS</span>
@@ -282,6 +300,7 @@ export default function Library() {
     setPicked(new Set());
   };
   const [showSettings, setShowSettings] = useState(false);
+  const [viewMenu, setViewMenu] = useState(false);
   const [newMenu, setNewMenu] = useState(false);
   const [cardMenu, setCardMenu] = useState<string | null>(null);
   const [folderMenu, setFolderMenu] = useState<string | null>(null);
@@ -335,6 +354,7 @@ export default function Library() {
   const live = (all ?? []).filter((n) => !n.deletedAt);
   const allTags = useMemo(() => [...new Set(live.flatMap((n) => n.tags ?? []))].sort(), [all]); // eslint-disable-line react-hooks/exhaustive-deps
   const currentFolder = folders.find((f) => f.id === folderId);
+  useAccent(rootFolder(folders, folderId)?.color);
   const path = folderPath(folders, folderId);
   const subfolders = needle || tag || !folderId ? [] : folders.filter((f) => f.parentId === folderId).sort((a, b) => a.name.localeCompare(b.name));
 
@@ -484,6 +504,11 @@ export default function Library() {
       open={drawer}
       pinned={settings.librarySidebar}
       onClose={() => setDrawer(false)}
+      onCollapse={() => setSettings({ librarySidebar: false })}
+      query={q}
+      onQuery={setQ}
+      onSettings={() => setShowSettings((v) => !v)}
+      settingsOpen={showSettings}
       onGo={(q) => {
         stopSelecting();
         go(q);
@@ -559,7 +584,7 @@ export default function Library() {
             </Link>
             <div className="mt-3 px-0.5 flex gap-1">
               <Link href={openHref(nb)} onClick={(e) => onCardClick(e, nb)} className="flex-1 min-w-0" draggable={false}>
-                <div className="font-semibold text-sm leading-snug line-clamp-2">{nb.title}</div>
+                <div className="display font-semibold text-sm leading-snug line-clamp-2">{nb.title}</div>
                 <div className="text-xs text-slate-500 mt-0.5">
                   {pageInfo?.counts.get(nb.id) ?? 0} page{pageInfo?.counts.get(nb.id) === 1 ? '' : 's'} · {timeAgo(nb.updatedAt)}
                 </div>
@@ -612,7 +637,7 @@ export default function Library() {
 
   const sectionTitle = 'text-xs font-semibold uppercase tracking-wider text-slate-500 mb-4';
   const bulkBtn = 'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-40';
-  const headerBtn = 'h-10 rounded-xl ring-1 ring-black/10 dark:ring-white/10 bg-white dark:bg-slate-800';
+  const plainBtn = 'h-10 px-3 rounded-xl text-sm font-medium flex items-center gap-1 text-slate-700 dark:text-slate-200 hover:bg-black/5 dark:hover:bg-white/10';
   const dragged = sortable.dragId ? live.find((n) => n.id === sortable.dragId) : undefined;
 
   return (
@@ -621,8 +646,12 @@ export default function Library() {
     <main className="flex-1 min-w-0 max-w-6xl mx-auto px-6 pb-28 pt-[max(2rem,env(safe-area-inset-top))]">
       <SignInResult />
       <header className="flex flex-wrap items-center gap-3 mb-6">
-        <button className={`${headerBtn} w-10 grid place-items-center shrink-0`} onClick={toggleSidebar} title="Subjects">
-          <SidebarIcon size={18} />
+        <button
+          className={`h-10 w-10 -ml-2 grid place-items-center shrink-0 rounded-xl text-slate-500 hover:bg-black/5 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white ${settings.librarySidebar ? 'lg:hidden' : ''}`}
+          onClick={toggleSidebar}
+          title="Show sidebar"
+        >
+          <SidebarIcon size={20} />
         </button>
         <div className="mr-auto min-w-0">
           {folderId && (
@@ -637,7 +666,7 @@ export default function Library() {
               ))}
             </nav>
           )}
-          <h1 className="flex items-center gap-2.5 text-3xl font-bold tracking-tight truncate">
+          <h1 className="display flex items-center gap-2.5 text-3xl font-bold tracking-tight truncate">
             {currentFolder && <span className="h-4 w-4 rounded-full shrink-0" style={{ background: currentFolder.color ?? '#94a3b8' }} />}
             {title}
           </h1>
@@ -648,41 +677,59 @@ export default function Library() {
             </p>
           )}
         </div>
-        <label className="relative flex items-center">
+        <label className={`relative flex items-center ${settings.librarySidebar ? 'lg:hidden' : ''}`}>
           <SearchIcon size={16} className="absolute left-3 text-slate-400 pointer-events-none" />
           <input
             type="search"
-            placeholder="Search notes"
+            placeholder="Search"
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            className="w-56 h-10 rounded-xl bg-white dark:bg-slate-800 ring-1 ring-black/10 dark:ring-white/10 pl-9 pr-3 text-sm outline-none focus:ring-2 focus:ring-blue-500"
+            className="w-40 sm:w-52 h-10 rounded-xl bg-black/5 dark:bg-white/10 pl-9 pr-3 text-sm outline-none focus:ring-2 focus:ring-blue-500"
           />
         </label>
-        <select value={groupBy} onChange={(e) => setGroupBy(e.target.value as GroupBy)} className={`${headerBtn} px-3 text-sm`} title="Group" disabled={!!needle}>
-          {groupChoices.map((g) => (
-            <option key={g} value={g}>
-              {g === 'none' ? 'No groups' : `By ${g}`}
-            </option>
-          ))}
-        </select>
-        {view !== 'recent' && (
-          <select value={sort} onChange={(e) => setSort(e.target.value as Sort)} className={`${headerBtn} px-3 text-sm`} title="Sort">
-            <option value="recent">Recent</option>
-            <option value="name">Name</option>
-            <option value="manual">My order</option>
-          </select>
-        )}
-        <button
-          className={`${headerBtn} w-10 grid place-items-center ${selecting ? 'text-blue-600 ring-blue-500' : ''}`}
-          onClick={() => (selecting ? stopSelecting() : setSelecting(true))}
-          title="Select notebooks"
-        >
-          <SelectIcon size={18} />
+        <div className="relative">
+          <button className={`${plainBtn} ${viewMenu ? 'bg-black/5 dark:bg-white/10' : ''}`} onClick={() => setViewMenu((v) => !v)} title="Group and sort">
+            View <ChevronIcon size={14} className="rotate-90" />
+          </button>
+          {viewMenu && (
+            <>
+              <div className="fixed inset-0 z-20" onClick={() => setViewMenu(false)} />
+              <div className={`${card} absolute right-0 top-12 z-30 w-56 p-2 text-sm`}>
+                <div className="px-2 pt-1 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">Group by</div>
+                {(['none', 'subject', 'tag', 'date'] as GroupBy[]).map((g) => {
+                  const off = !groupChoices.includes(g) || !!needle;
+                  return (
+                    <button key={g} className={`${menuItem} disabled:opacity-40`} disabled={off} onClick={() => setGroupBy(g)}>
+                      <span className="w-4 text-blue-600">{groupBy === g && <CheckIcon size={16} />}</span>
+                      {g === 'none' ? 'Nothing' : g[0].toUpperCase() + g.slice(1)}
+                    </button>
+                  );
+                })}
+                {view !== 'recent' && (
+                  <>
+                    <hr className="border-black/5 dark:border-white/10 my-1" />
+                    <div className="px-2 pt-1 pb-1 text-[11px] font-semibold uppercase tracking-wider text-slate-500">Sort by</div>
+                    {(
+                      [
+                        ['recent', 'Last edited'],
+                        ['name', 'Name'],
+                        ['manual', 'My order'],
+                      ] as [Sort, string][]
+                    ).map(([v, label]) => (
+                      <button key={v} className={menuItem} onClick={() => setSort(v)}>
+                        <span className="w-4 text-blue-600">{sort === v && <CheckIcon size={16} />}</span>
+                        {label}
+                      </button>
+                    ))}
+                  </>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+        <button className={`${plainBtn} ${selecting ? 'text-blue-600' : ''}`} onClick={() => (selecting ? stopSelecting() : setSelecting(true))}>
+          {selecting ? 'Done' : 'Select'}
         </button>
-        <button className={`${headerBtn} w-10 grid place-items-center ${showSettings ? 'text-blue-600' : ''}`} onClick={() => setShowSettings((s) => !s)} title="Settings">
-          <SettingsIcon size={18} />
-        </button>
-        <AccountButton />
         <div className="relative">
           <button
             className="h-10 pl-3 pr-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-sm font-semibold flex items-center gap-1.5 shadow-sm active:scale-95"
@@ -738,6 +785,10 @@ export default function Library() {
                 <option value="dark">Dark</option>
               </select>
             </label>
+            <div className="flex flex-wrap items-center justify-between gap-3 py-3">
+              Design
+              <DesignPicker />
+            </div>
             <label className="flex items-center justify-between gap-4 py-3">
               <span>
                 Draw with finger
@@ -922,7 +973,7 @@ export default function Library() {
                 <button className="flex items-center gap-2 text-left" onClick={() => toggleGroup(g.key)}>
                   <ChevronIcon size={16} className={`text-slate-400 transition-transform ${closed ? '' : 'rotate-90'}`} />
                   {g.color && <span className="h-3 w-3 rounded-full" style={{ background: g.color }} />}
-                  <span className="text-sm font-semibold">{g.label}</span>
+                  <span className="display text-base font-semibold">{g.label}</span>
                   <span className="text-sm text-slate-400">{g.notebooks.length}</span>
                 </button>
                 {g.key.startsWith('f:') && (

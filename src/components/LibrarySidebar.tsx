@@ -3,7 +3,8 @@
 import { useState } from 'react';
 import type { Folder, Notebook } from '@/lib/db';
 import { COVER_COLORS, deleteFolder, isInside, setFolderColor } from '@/lib/repo';
-import { BookIcon, ChevronIcon, ClockIcon, CloseIcon, InboxIcon, MoreIcon, PlusIcon, StarIcon, TagIcon, TrashIcon } from './icons';
+import { AccountButton } from './Account';
+import { BookIcon, ChevronIcon, ClockIcon, InboxIcon, MoreIcon, PlusIcon, SearchIcon, SettingsIcon, SidebarIcon, StarIcon, TagIcon, TrashIcon } from './icons';
 
 export interface LibraryPlace {
   folderId?: string;
@@ -32,6 +33,11 @@ export default function LibrarySidebar({
   open,
   pinned,
   onClose,
+  onCollapse,
+  query,
+  onQuery,
+  onSettings,
+  settingsOpen,
   onGo,
   onNewSubject,
   onRenameSubject,
@@ -48,6 +54,12 @@ export default function LibrarySidebar({
   /** Shown as a column on wide screens. */
   pinned: boolean;
   onClose: () => void;
+  /** Hide the pinned sidebar (wide screens). */
+  onCollapse: () => void;
+  query: string;
+  onQuery: (q: string) => void;
+  onSettings: () => void;
+  settingsOpen: boolean;
   onGo: (q: Record<string, string | undefined>) => void;
   onNewSubject: (parentId?: string) => void;
   onRenameSubject: (f: Folder) => void;
@@ -153,14 +165,30 @@ export default function LibrarySidebar({
 
   const heading = 'px-2.5 pt-5 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500 flex items-center';
 
-  const body = (
-    <nav className="flex flex-col p-3 pt-[max(1.25rem,env(safe-area-inset-top))]">
-      <div className="flex items-center justify-between px-2.5 pb-3">
-        <span className="text-lg font-bold tracking-tight">iNotes</span>
-        <button className="lg:hidden h-8 w-8 grid place-items-center rounded-lg hover:bg-black/5 dark:hover:bg-white/10" onClick={onClose} title="Close">
-          <CloseIcon size={16} />
+  const body = (drawer: boolean) => (
+    <div className="flex h-full flex-col">
+    <nav className="flex-1 overflow-y-auto p-3 pt-[max(1rem,env(safe-area-inset-top))]">
+      <div className="flex items-center justify-between pl-2.5 pb-3">
+        <span className="display text-xl font-bold tracking-tight">iNotes</span>
+        <button
+          className="h-9 w-9 grid place-items-center rounded-lg text-slate-500 hover:bg-black/5 dark:hover:bg-white/10 hover:text-slate-900 dark:hover:text-white"
+          onClick={drawer ? onClose : onCollapse}
+          title="Hide sidebar"
+        >
+          <SidebarIcon size={20} />
         </button>
       </div>
+      <label className="relative flex items-center mb-3">
+        <SearchIcon size={16} className="absolute left-2.5 text-slate-400 pointer-events-none" />
+        <input
+          type="search"
+          placeholder="Search"
+          value={query}
+          onChange={(e) => onQuery(e.target.value)}
+          onKeyDown={(e) => e.key === 'Enter' && drawer && onClose()}
+          className="w-full h-9 rounded-lg bg-black/5 dark:bg-white/10 pl-8 pr-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 placeholder:text-slate-500"
+        />
+      </label>
       <ul className="space-y-0.5">
         <li>
           <button className={`${row} ${active(isHome)}`} onClick={() => go({})}>
@@ -227,6 +255,19 @@ export default function LibrarySidebar({
         </li>
       </ul>
     </nav>
+    <div className="relative shrink-0 border-t border-black/5 dark:border-white/10 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] space-y-0.5">
+      <AccountButton variant="row" />
+      <button
+        className={`${row} ${active(settingsOpen)}`}
+        onClick={() => {
+          onSettings();
+          onClose();
+        }}
+      >
+        <SettingsIcon size={18} /> Settings
+      </button>
+    </div>
+    </div>
   );
 
   return (
@@ -234,15 +275,15 @@ export default function LibrarySidebar({
       {open && (
         <div className="lg:hidden fixed inset-0 z-40 bg-black/30" onClick={onClose}>
           <aside
-            className="absolute left-0 top-0 bottom-0 w-72 overflow-y-auto bg-slate-50 dark:bg-slate-900 shadow-2xl"
+            className="absolute left-0 top-0 bottom-0 w-72 bg-slate-50 dark:bg-slate-900 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            {body}
+            {body(true)}
           </aside>
         </div>
       )}
-      <aside className={`hidden ${pinned ? 'lg:block' : ''} sticky top-0 h-dvh w-64 shrink-0 overflow-y-auto border-r border-black/5 dark:border-white/10 bg-slate-100/60 dark:bg-slate-900/60`}>
-        {body}
+      <aside className={`hidden ${pinned ? 'lg:block' : ''} sticky top-0 h-dvh w-64 shrink-0 border-r border-black/5 dark:border-white/10 bg-slate-100/60 dark:bg-slate-900/60`}>
+        {body(false)}
       </aside>
     </>
   );

@@ -35,7 +35,17 @@ export interface Settings {
   eraserMode: 'stroke' | 'pixel';
   /** Library subjects sidebar shown on wide screens. */
   librarySidebar: boolean;
+  /** Visual design of the app. */
+  design: Design;
 }
+
+export type Design = 'classic' | 'paper' | 'minimal' | 'vivid';
+export const DESIGNS: { id: Design; label: string; hint: string }[] = [
+  { id: 'classic', label: 'Classic', hint: 'The original look' },
+  { id: 'paper', label: 'Paper', hint: 'Warm stationery, serif titles' },
+  { id: 'minimal', label: 'Minimal', hint: 'Quiet, monochrome, flat' },
+  { id: 'vivid', label: 'Vivid', hint: 'Subject colors tint the app' },
+];
 
 export const PEN_WIDTHS = [1, 1.6, 2.6];
 export const HL_WIDTHS = [2, 3.3, 5];
@@ -65,6 +75,7 @@ const DEFAULTS: Settings = {
   shapeSnap: true,
   eraserMode: 'stroke',
   librarySidebar: true,
+  design: 'classic',
 };
 const listeners = new Set<() => void>();
 let cache: Settings | null = null;

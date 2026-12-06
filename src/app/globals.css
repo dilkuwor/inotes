@@ -20,3 +20,162 @@ body {
   user-select: none;
   -webkit-touch-callout: none;
 }
+
+/* ------------------------------------------------------------------
+ * Designs. Each one re-maps Tailwind's theme variables, so every
+ * utility (bg-white, text-slate-500, bg-blue-600 …) follows the design.
+ * `slate` = neutrals, `blue` = the accent color, `white` = surfaces.
+ * Elements can opt in to extra styling with .display (titles),
+ * .nb-cover and .nb-spine (notebook covers).
+ * ------------------------------------------------------------------ */
+
+html {
+  --accent: #7c3aed;
+}
+body,
+aside,
+main {
+  transition: background-color 0.25s ease;
+}
+
+/* ---------- Paper: warm stationery ---------- */
+html[data-design='paper'] {
+  --color-white: #fffcf5;
+  --color-slate-50: #f7f2e8;
+  --color-slate-100: #efe7d8;
+  --color-slate-200: #e2d6c1;
+  --color-slate-300: #cdbda3;
+  --color-slate-400: #a8967b;
+  --color-slate-500: #82715a;
+  --color-slate-600: #635443;
+  --color-slate-700: #4a3f33;
+  --color-slate-800: #352d25;
+  --color-slate-900: #261f19;
+  --color-slate-950: #17120e;
+  --color-blue-50: #fbf0ea;
+  --color-blue-100: #f6dccd;
+  --color-blue-200: #edbb9f;
+  --color-blue-300: #e29670;
+  --color-blue-400: #d9825c;
+  --color-blue-500: #c4613a;
+  --color-blue-600: #a94e2c;
+  --color-blue-700: #8a3f24;
+  --color-blue-800: #6e331e;
+  --color-blue-900: #57291a;
+  --font-display: 'Iowan Old Style', 'Palatino Linotype', Palatino, 'Book Antiqua', Georgia, serif;
+}
+html[data-design='paper'] body {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .45 0 0 0 0 .35 0 0 0 0 .2 0 0 0 .05 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+}
+html[data-design='paper'] .display {
+  font-family: var(--font-display);
+  letter-spacing: 0;
+}
+html[data-design='paper'] .nb-cover {
+  border-radius: 4px 10px 10px 4px;
+  box-shadow:
+    1px 1px 0 #ede4d2,
+    2px 2px 0 #dccfb8,
+    3px 3px 0 #ede4d2,
+    4px 4px 0 #d3c4aa,
+    6px 10px 18px rgba(70, 45, 20, 0.18);
+}
+html[data-design='paper'] .nb-spine {
+  width: 16px;
+  background-image:
+    linear-gradient(90deg, rgba(0, 0, 0, 0.28), rgba(0, 0, 0, 0) 35%, rgba(255, 255, 255, 0.22) 55%, rgba(0, 0, 0, 0.12)),
+    repeating-linear-gradient(180deg, transparent 0 7px, rgba(255, 255, 255, 0.35) 7px 9px);
+  background-size: 100% 100%, 2px 100%;
+  background-position: 0 0, 11px 0;
+  background-repeat: no-repeat;
+}
+
+/* ---------- Minimal: quiet monochrome ---------- */
+html[data-design='minimal'] {
+  --color-slate-50: #fafafa;
+  --color-slate-100: #f4f4f5;
+  --color-slate-200: #e4e4e7;
+  --color-slate-300: #d4d4d8;
+  --color-slate-400: #a1a1aa;
+  --color-slate-500: #71717a;
+  --color-slate-600: #52525b;
+  --color-slate-700: #3f3f46;
+  --color-slate-800: #27272a;
+  --color-slate-900: #18181b;
+  --color-slate-950: #09090b;
+  --color-blue-50: #f4f4f5;
+  --color-blue-100: #e4e4e7;
+  --color-blue-200: #d4d4d8;
+  --color-blue-300: #a1a1aa;
+  --color-blue-400: #a1a1aa;
+  --color-blue-500: #52525b;
+  --color-blue-600: #18181b;
+  --color-blue-700: #000;
+  --radius-lg: 0.375rem;
+  --radius-xl: 0.5rem;
+  --radius-2xl: 0.625rem;
+  --radius-3xl: 0.75rem;
+}
+html.dark[data-design='minimal'] {
+  --color-blue-400: #e4e4e7;
+  --color-blue-500: #a1a1aa;
+  --color-blue-600: #3f3f46;
+  --color-blue-700: #52525b;
+}
+html[data-design='minimal'] :is(.shadow-sm, .shadow, .shadow-md, .shadow-lg) {
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 0.08);
+}
+html[data-design='minimal'] :is(.shadow-xl, .shadow-2xl) {
+  box-shadow:
+    0 0 0 1px rgb(0 0 0 / 0.08),
+    0 12px 32px rgb(0 0 0 / 0.08);
+}
+html[data-design='minimal'] .display {
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+html[data-design='minimal'] .nb-cover {
+  border-radius: 6px;
+}
+html[data-design='minimal'] .nb-spine {
+  width: 4px;
+}
+
+/* ---------- Vivid: the current subject's color tints everything ---------- */
+html[data-design='vivid'] {
+  --color-blue-50: color-mix(in oklab, var(--accent) 8%, white);
+  --color-blue-100: color-mix(in oklab, var(--accent) 16%, white);
+  --color-blue-200: color-mix(in oklab, var(--accent) 30%, white);
+  --color-blue-300: color-mix(in oklab, var(--accent) 50%, white);
+  --color-blue-400: color-mix(in oklab, var(--accent) 72%, white);
+  --color-blue-500: color-mix(in oklab, var(--accent) 88%, white);
+  --color-blue-600: var(--accent);
+  --color-blue-700: color-mix(in oklab, var(--accent), black 18%);
+  --color-blue-800: color-mix(in oklab, var(--accent), black 32%);
+  --color-blue-900: color-mix(in oklab, var(--accent), black 45%);
+  --color-slate-50: color-mix(in oklab, var(--accent) 7%, #fbfbfe);
+  --color-slate-100: color-mix(in oklab, var(--accent) 12%, #f4f5fa);
+  --color-white: color-mix(in oklab, var(--accent) 2%, white);
+  --radius-lg: 0.625rem;
+  --radius-xl: 1rem;
+  --radius-2xl: 1.5rem;
+  --radius-3xl: 2rem;
+}
+html.dark[data-design='vivid'] {
+  --color-slate-900: color-mix(in oklab, var(--accent) 14%, #101018);
+  --color-slate-800: color-mix(in oklab, var(--accent) 16%, #1c1c29);
+}
+html[data-design='vivid'] body {
+  font-family: ui-rounded, 'SF Pro Rounded', -apple-system, system-ui, sans-serif;
+}
+html[data-design='vivid'] .display {
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+html[data-design='vivid'] .nb-cover {
+  border-radius: 10px 20px 20px 10px;
+}
+html[data-design='vivid'] .nb-spine {
+  width: 22px;
+  background-image: linear-gradient(90deg, rgba(255, 255, 255, 0.25), rgba(255, 255, 255, 0) 60%, rgba(0, 0, 0, 0.12));
+}

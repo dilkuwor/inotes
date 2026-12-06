@@ -39,6 +39,7 @@ import { onRemoteChange, useSync } from '@/lib/sync';
 import { aiBlocker, convertInk, transcribePage } from '@/lib/ai';
 import { TEMPLATES } from '@/lib/templates';
 import { sectionOfPage } from '@/lib/sections';
+import { useAccent } from '@/lib/accent';
 import {
   HL_COLORS,
   HL_WIDTHS,
@@ -1624,6 +1625,9 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
 
   // ---------- render ----------
 
+  // Before the early returns below: hooks must run in the same order on every render.
+  useAccent(notebook?.color);
+
   if (pages === undefined) {
     return <div className="fixed inset-0 grid place-items-center text-sm opacity-60">Loading…</div>;
   }
@@ -1683,7 +1687,7 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
             <SidebarIcon />
           </button>
           <div className="min-w-0 ml-1 leading-tight">
-            <div className="text-sm font-semibold truncate">{notebook?.title ?? ''}</div>
+            <div className="display text-sm font-semibold truncate">{notebook?.title ?? ''}</div>
             <div className="flex items-center gap-1.5 text-xs text-slate-500">
               {curSection?.startId && (
                 <>

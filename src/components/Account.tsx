@@ -45,8 +45,9 @@ export function SyncBadge({ compact = false }: { compact?: boolean }) {
   );
 }
 
-/** Account button for the library header, with its menu. */
-export function AccountButton() {
+/** Account button with its menu: a compact header button, or a full-width sidebar row. */
+export function AccountButton({ variant = 'header' }: { variant?: 'header' | 'row' }) {
+  const row = variant === 'row';
   const s = useSync();
   const [open, setOpen] = useState(false);
   const [confirmWipe, setConfirmWipe] = useState(false);
@@ -60,11 +61,15 @@ export function AccountButton() {
   if (!s.user) {
     return (
       <button
-        className="h-10 px-3 rounded-xl ring-1 ring-black/10 dark:ring-white/10 bg-white dark:bg-slate-800 text-sm font-medium flex items-center gap-2 active:scale-95"
+        className={
+          row
+            ? 'w-full rounded-lg px-2.5 py-2 text-sm font-medium flex items-center gap-2.5 hover:bg-black/5 dark:hover:bg-white/10'
+            : 'h-10 px-3 rounded-xl ring-1 ring-black/10 dark:ring-white/10 bg-white dark:bg-slate-800 text-sm font-medium flex items-center gap-2 active:scale-95'
+        }
         onClick={signIn}
         title="Sign in to sync your notes between devices"
       >
-        <GoogleLogo /> Sign in
+        <GoogleLogo /> {row ? 'Sign in with Google' : 'Sign in'}
       </button>
     );
   }
@@ -72,7 +77,11 @@ export function AccountButton() {
   return (
     <div className="relative">
       <button
-        className="h-10 pl-1.5 pr-3 rounded-xl ring-1 ring-black/10 dark:ring-white/10 bg-white dark:bg-slate-800 flex items-center gap-2"
+        className={
+          row
+            ? 'w-full rounded-lg px-2 py-1.5 flex items-center gap-2.5 text-left text-sm hover:bg-black/5 dark:hover:bg-white/10'
+            : 'h-10 pl-1.5 pr-3 rounded-xl ring-1 ring-black/10 dark:ring-white/10 bg-white dark:bg-slate-800 flex items-center gap-2'
+        }
         onClick={() => setOpen((o) => !o)}
         title={s.user.email}
       >
@@ -84,12 +93,19 @@ export function AccountButton() {
             {(s.user.name || s.user.email)[0]?.toUpperCase()}
           </span>
         )}
-        <SyncBadge compact />
+        {row ? (
+          <span className="min-w-0 flex-1">
+            <span className="block truncate font-medium">{s.user.name || s.user.email}</span>
+            <SyncBadge />
+          </span>
+        ) : (
+          <SyncBadge compact />
+        )}
       </button>
       {open && (
         <>
           <div className="fixed inset-0 z-20" onClick={() => setOpen(false)} />
-          <div className="absolute right-0 top-12 z-30 w-72 rounded-2xl bg-white dark:bg-slate-800 shadow-xl ring-1 ring-black/5 dark:ring-white/10 p-4 text-sm">
+          <div className={`absolute z-30 w-72 rounded-2xl ${row ? 'left-0 bottom-14' : 'right-0 top-12'} bg-white dark:bg-slate-800 shadow-xl ring-1 ring-black/5 dark:ring-white/10 p-4 text-sm`}>
             <div className="font-semibold truncate">{s.user.name || s.user.email}</div>
             <div className="text-xs text-slate-500 truncate mb-3">{s.user.email}</div>
             <div className="flex items-center justify-between rounded-xl bg-slate-500/10 px-3 py-2 mb-3">

@@ -7,7 +7,11 @@ import { purgeTrash } from '@/lib/repo';
 
 /** Applies the theme, registers the offline service worker and starts sync. */
 export default function ClientInit() {
-  const { theme } = useSettings();
+  const { theme, design } = useSettings();
+
+  useEffect(() => {
+    document.documentElement.dataset.design = design;
+  }, [design]);
 
   useEffect(() => {
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
