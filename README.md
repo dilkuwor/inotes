@@ -14,7 +14,8 @@ Notes live on the device (IndexedDB) and, once you sign in with Google, sync thr
 - Hold at the end of a stroke to snap to a shape; pixel or stroke eraser; ruler
 - Lasso resize / rotate, cut / copy / paste between pages; image crop
 - Cornell / planner / music paper, line spacing, landscape pages, infinite canvas notebooks
-- Folders, tags, drag to reorder, duplicate / move pages, 30-day trash, read-only share links
+- Subjects sidebar (colored, nested), group the library by subject / tag / date, sections inside a notebook
+- Tags, drag to reorder or file, bulk select, duplicate / move pages, 30-day trash, read-only share links
 - AI with Claude (server key): handwriting search, convert ink to text, summaries, flashcards
 
 ## Setup
@@ -48,6 +49,7 @@ For real use, deploy to any HTTPS host (Vercel, Netlify, your own server).
 - `src/lib/db.ts` — Dexie schema + change tracking for sync
 - `src/lib/sync.ts` — push / pull sync engine, account state
 - `src/lib/shapes.ts` — shape recognition
+- `src/lib/sections.ts`, `src/lib/grouping.ts` — notebook sections, library grouping
 - `src/lib/ai.ts`, `src/server/ai.ts` — AI features (client / Claude API on the server)
 - `src/server/` — Postgres, sessions, S3 storage; `src/app/api/` — route handlers
 - `src/lib/pageDoc.ts` — in-memory page model with undo/redo, written through to IndexedDB

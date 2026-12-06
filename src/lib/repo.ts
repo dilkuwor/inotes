@@ -1,4 +1,5 @@
-import { db, uid, type Folder, type Item, type Notebook, type Page, type Template } from './db';
+import { db, uid, type Folder, type Item, type Notebook, type Page, type SectionMark, type Template } from './db';
+import { markerHandOff, nextSectionColor, orderForMoveSection, orderForMoveToSection } from './sections';
 
 export const COVER_COLORS = ['#2563eb', '#16a34a', '#dc2626', '#9333ea', '#ea580c', '#0891b2', '#db2777', '#475569'];
 export const TRASH_DAYS = 30;
@@ -59,14 +60,27 @@ export async function addPage(notebookId: string, template: Template, background
 
 // ---------- trash ----------
 
-export async function trashPage(pageId: string) {
+export const trashPage = (pageId: string) => trashPages([pageId]);
+
+/** Moves pages to the trash. A section's marker passes to the next page left in that section. */
+export async function trashPages(ids: string[]) {
   const now = Date.now();
-  const page = await db.pages.get(pageId);
-  if (!page) return;
   await db.transaction('rw', db.pages, db.notebooks, async () => {
-    await db.pages.update(pageId, { deletedAt: now, updatedAt: now });
-    await db.notebooks.update(page.notebookId, { updatedAt: now });
+    for (const id of ids) {
+      const page = await db.pages.get(id);
+      if (!page || page.deletedAt) continue;
+      await handOffMarker(page);
+      await db.pages.update(id, { deletedAt: now, updatedAt: now });
+      await db.notebooks.update(page.notebookId, { updatedAt: now });
+    }
   });
+}
+
+/** Before `page` leaves its notebook's page list, give its section marker to the next page. */
+async function handOffMarker(page: Page) {
+  if (!page.section) return;
+  const h = markerHandOff(await getPages(page.notebookId), page.id);
+  if (h) await db.pages.update(h.to, { section: h.mark, updatedAt: Date.now() });
 }
 
 export async function restorePage(pageId: string) {
@@ -81,6 +95,7 @@ export async function restorePage(pageId: string) {
 }
 
 export const trashNotebook = (id: string) => db.notebooks.update(id, { deletedAt: Date.now() });
+export const trashNotebooks = (ids: string[]) => db.notebooks.where('id').anyOf(ids).modify({ deletedAt: Date.now() });
 export const restoreNotebook = (id: string) => db.notebooks.update(id, { deletedAt: undefined, updatedAt: Date.now() });
 
 /** Permanently deletes a page with its ink, items and images. */
@@ -126,7 +141,7 @@ export async function copyAsset(id: string) {
 }
 
 /** Copies a page (ink, text, images) into `notebookId`, right after the source when it is the same notebook. */
-export async function duplicatePage(pageId: string, notebookId?: string) {
+export async function duplicatePage(pageId: string, notebookId?: string, keepSection = false) {
   const src = await db.pages.get(pageId);
   if (!src) return null;
   const target = notebookId ?? src.notebookId;
@@ -137,6 +152,7 @@ export async function duplicatePage(pageId: string, notebookId?: string) {
     if (src.lineGap) extra.lineGap = src.lineGap;
     if (src.height) extra.height = src.height;
     if (src.tags) extra.tags = src.tags;
+    if (keepSection && src.section) extra.section = src.section;
     if (Object.keys(extra).length) await db.pages.update(newId, extra);
     const strokes = await db.strokes.where('pageId').equals(pageId).toArray();
     await db.strokes.bulkAdd(strokes.map((s) => ({ ...s, id: uid(), pageId: newId })));
@@ -155,18 +171,26 @@ export async function duplicateNotebook(notebookId: string) {
   const id = uid();
   await db.transaction('rw', ALL(), async () => {
     await db.notebooks.add({ ...src, id, title: `${src.title} copy`, favorite: false, createdAt: now, updatedAt: now, order: undefined });
-    for (const p of await getPages(notebookId)) await duplicatePage(p.id, id);
+    for (const p of await getPages(notebookId)) await duplicatePage(p.id, id, true);
   });
   return id;
 }
 
-export async function movePage(pageId: string, notebookId: string) {
+export const movePage = (pageId: string, notebookId: string) => movePages([pageId], notebookId);
+
+/** Moves pages to the end of another notebook (section markers stay behind). */
+export async function movePages(ids: string[], notebookId: string) {
+  for (const pageId of ids) await moveOnePage(pageId, notebookId);
+}
+
+async function moveOnePage(pageId: string, notebookId: string) {
   const page = await db.pages.get(pageId);
   if (!page || page.notebookId === notebookId) return;
   const now = Date.now();
   await db.transaction('rw', db.pages, db.notebooks, async () => {
     const order = ((await getPages(notebookId, true)).at(-1)?.order ?? -1) + 1;
-    await db.pages.update(pageId, { notebookId, order, updatedAt: now });
+    await handOffMarker(page);
+    await db.pages.update(pageId, { notebookId, order, updatedAt: now, section: undefined });
     await db.notebooks.update(notebookId, { updatedAt: now });
     await db.notebooks.update(page.notebookId, { updatedAt: now });
   });
@@ -182,6 +206,59 @@ export async function reorderPages(ids: string[]) {
   });
 }
 
+// ---------- sections ----------
+
+export async function startSection(pageId: string, name: string, color?: string) {
+  const page = await db.pages.get(pageId);
+  if (!page) return;
+  const pages = await getPages(page.notebookId);
+  await db.pages.update(pageId, { section: { name: name.trim() || 'Section', color: color ?? nextSectionColor(pages) }, updatedAt: Date.now() });
+}
+
+export async function updateSection(pageId: string, patch: Partial<SectionMark>) {
+  const page = await db.pages.get(pageId);
+  if (!page?.section) return;
+  const section = { ...page.section, ...patch };
+  section.name = section.name.trim() || 'Section';
+  await db.pages.update(pageId, { section, updatedAt: Date.now() });
+}
+
+/** Removes a section; its pages join the section before it. */
+export const removeSection = (pageId: string) => db.pages.update(pageId, { section: undefined, updatedAt: Date.now() });
+
+export async function movePagesToSection(notebookId: string, ids: string[], startId: string | undefined) {
+  await reorderPages(orderForMoveToSection(await getPages(notebookId), ids, startId));
+}
+
+export async function moveSection(notebookId: string, startId: string, dir: -1 | 1) {
+  await reorderPages(orderForMoveSection(await getPages(notebookId), startId, dir));
+}
+
+/**
+ * Saves a new order after the user dragged one page. A dragged page that starts a section leaves
+ * its marker behind on the next page, so section headers stay where they were.
+ */
+export async function reorderAfterDrag(notebookId: string, ids: string[], movedId: string) {
+  await db.transaction('rw', db.pages, async () => {
+    const page = await db.pages.get(movedId);
+    if (page?.section) {
+      const h = markerHandOff(await getPages(notebookId), movedId);
+      if (h) {
+        await db.pages.update(h.to, { section: h.mark, updatedAt: Date.now() });
+        await db.pages.update(movedId, { section: undefined, updatedAt: Date.now() });
+      }
+    }
+    await reorderPages(ids);
+  });
+}
+
+/** Adds a blank page at the end that starts a new section. */
+export async function addSection(notebookId: string, name: string, template: Template) {
+  const id = await addPage(notebookId, template);
+  await startSection(id, name);
+  return id;
+}
+
 export async function reorderNotebooks(ids: string[]) {
   await db.transaction('rw', db.notebooks, async () => {
     for (let i = 0; i < ids.length; i++) await db.notebooks.update(ids[i], { order: i });
@@ -190,14 +267,24 @@ export async function reorderNotebooks(ids: string[]) {
 
 // ---------- folders & tags ----------
 
-export async function createFolder(name: string, parentId?: string) {
+export async function createFolder(name: string, parentId?: string, color?: string) {
   const now = Date.now();
-  const f: Folder = { id: uid(), name: name.trim() || 'New folder', createdAt: now, updatedAt: now, ...(parentId ? { parentId } : {}) };
+  const n = await db.folders.count();
+  const f: Folder = {
+    id: uid(),
+    name: name.trim() || 'New subject',
+    color: color ?? COVER_COLORS[n % COVER_COLORS.length],
+    order: n,
+    createdAt: now,
+    updatedAt: now,
+    ...(parentId ? { parentId } : {}),
+  };
   await db.folders.add(f);
   return f.id;
 }
 
-export const renameFolder = (id: string, name: string) => db.folders.update(id, { name: name.trim() || 'Folder', updatedAt: Date.now() });
+export const renameFolder = (id: string, name: string) => db.folders.update(id, { name: name.trim() || 'Subject', updatedAt: Date.now() });
+export const setFolderColor = (id: string, color: string) => db.folders.update(id, { color, updatedAt: Date.now() });
 
 /** Deletes a folder; its notebooks and subfolders move up to its parent. */
 export async function deleteFolder(id: string) {
@@ -218,8 +305,10 @@ export async function deleteFolder(id: string) {
 }
 
 /** Moves a notebook into a folder (undefined = top level). */
-export const moveNotebook = (id: string, folderId?: string) =>
-  db.notebooks.where('id').equals(id).modify((n) => {
+export const moveNotebook = (id: string, folderId?: string) => moveNotebooks([id], folderId);
+
+export const moveNotebooks = (ids: string[], folderId?: string) =>
+  db.notebooks.where('id').anyOf(ids).modify((n) => {
     if (folderId) n.folderId = folderId;
     else delete n.folderId;
   });
@@ -236,6 +325,23 @@ export const normalizeTag = (t: string) => t.trim().replace(/^#/, '').toLowerCas
 export async function setNotebookTags(id: string, tags: string[]) {
   await db.notebooks.update(id, { tags: [...new Set(tags.map(normalizeTag).filter(Boolean))] });
 }
+
+/** Adds tags to several notebooks, keeping the tags they already have. */
+export async function addNotebookTags(ids: string[], tags: string[]) {
+  const add = tags.map(normalizeTag).filter(Boolean);
+  await db.notebooks.where('id').anyOf(ids).modify((n) => {
+    n.tags = [...new Set([...(n.tags ?? []), ...add])];
+  });
+}
+
+export async function addPageTags(ids: string[], tags: string[]) {
+  const add = tags.map(normalizeTag).filter(Boolean);
+  await db.pages.where('id').anyOf(ids).modify((p) => {
+    p.tags = [...new Set([...(p.tags ?? []), ...add])];
+  });
+}
+
+export const setFavorite = (ids: string[], favorite: boolean) => db.notebooks.where('id').anyOf(ids).modify({ favorite });
 
 export async function setPageTags(id: string, tags: string[]) {
   await db.pages.update(id, { tags: [...new Set(tags.map(normalizeTag).filter(Boolean))] });

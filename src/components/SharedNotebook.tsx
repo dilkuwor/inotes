@@ -63,6 +63,12 @@ export default function SharedNotebook({ token }: { token: string }) {
       <div className="space-y-8">
         {data.pages.map((p, i) => (
           <section key={p.id}>
+            {p.section && (
+              <h2 className="flex items-center gap-2 mb-3 pb-1 text-lg font-semibold border-b-2" style={{ borderColor: p.section.color }}>
+                <span className="h-3 w-3 rounded" style={{ background: p.section.color }} />
+                {p.section.name}
+              </h2>
+            )}
             <SharedPage token={token} page={p} strokes={data.strokes.filter((s) => s.pageId === p.id)} items={data.items.filter((it) => it.pageId === p.id)} />
             <div className="text-center text-xs text-slate-500 mt-2">{i + 1}</div>
           </section>

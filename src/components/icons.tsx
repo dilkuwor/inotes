@@ -195,3 +195,29 @@ export const InfoIcon = icon(
   </>,
 );
 export const RestoreIcon = icon(<path d="M3 12a9 9 0 109-9 9 9 0 00-6.4 2.6L3 8M3 3v5h5" />);
+
+export const ClockIcon = icon(
+  <>
+    <circle cx="12" cy="12" r="9" />
+    <path d="M12 7v5l3 2" />
+  </>,
+);
+export const InboxIcon = icon(
+  <>
+    <path d="M4 13l2.5-7h11L20 13v5a1 1 0 01-1 1H5a1 1 0 01-1-1z" />
+    <path d="M4 13h4.5l1 2h5l1-2H20" />
+  </>,
+);
+export const ChevronIcon = icon(<path d="M9 6l6 6-6 6" />);
+export const SelectIcon = icon(
+  <>
+    <rect x="4" y="4" width="16" height="16" rx="4" />
+    <path d="M8.5 12l2.5 2.5 4.5-5" />
+  </>,
+);
+export const SectionIcon = icon(
+  <>
+    <path d="M6 4h9a3 3 0 013 3v13H9a3 3 0 01-3-3z" />
+    <path d="M18 8h2M18 12h2M18 16h2" />
+  </>,
+);

@@ -33,6 +33,8 @@ export interface Settings {
   shapeSnap: boolean;
   /** Eraser removes whole strokes ('stroke') or only what it touches ('pixel'). */
   eraserMode: 'stroke' | 'pixel';
+  /** Library subjects sidebar shown on wide screens. */
+  librarySidebar: boolean;
 }
 
 export const PEN_WIDTHS = [1, 1.6, 2.6];
@@ -62,6 +64,7 @@ const DEFAULTS: Settings = {
   aiConsent: false,
   shapeSnap: true,
   eraserMode: 'stroke',
+  librarySidebar: true,
 };
 const listeners = new Set<() => void>();
 let cache: Settings | null = null;

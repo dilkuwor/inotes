@@ -6,18 +6,24 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db, type Folder, type Notebook, type Page } from '@/lib/db';
 import {
+  addNotebookTags,
   createFolder,
   createNotebook,
   deleteFolder,
   duplicateNotebook,
   isInside,
   moveNotebook,
+  moveNotebooks,
   normalizeTag,
   renameFolder,
   reorderNotebooks,
+  setFavorite,
   setNotebookTags,
   trashNotebook,
+  trashNotebooks,
 } from '@/lib/repo';
+import { groupNotebooks, rootFolder, type GroupBy } from '@/lib/grouping';
+import LibrarySidebar, { RECENT_DAYS } from './LibrarySidebar';
 import { exportBackup, importBackup } from '@/lib/files';
 import { setSettings, useSettings } from '@/lib/settings';
 import { useSync } from '@/lib/sync';
@@ -28,13 +34,17 @@ import Trash from './Trash';
 import {
   BackIcon,
   BookIcon,
+  CheckIcon,
+  ChevronIcon,
   CloseIcon,
   CopyIcon,
   FolderIcon,
   MoreIcon,
   PlusIcon,
   SearchIcon,
+  SelectIcon,
   SettingsIcon,
+  SidebarIcon,
   StarIcon,
   TagIcon,
   TrashIcon,
@@ -120,7 +130,7 @@ export function FolderPicker({
           style={{ paddingLeft: 8 + depth * 16 }}
           onClick={() => onPick(f?.id)}
         >
-          {f ? <FolderIcon size={18} /> : <BookIcon size={18} />} {f ? f.name : 'Library (top level)'}
+          {f ? <span className="h-3 w-3 rounded-full shrink-0" style={{ background: f.color ?? '#94a3b8' }} /> : <BookIcon size={18} />} {f ? f.name : 'No subject (Unfiled)'}
         </button>
       ))}
     </div>
@@ -212,7 +222,9 @@ type DialogState =
   | null
   | { kind: 'move'; nb: Notebook }
   | { kind: 'tags'; nb: Notebook }
-  | { kind: 'newFolder' }
+  | { kind: 'newFolder'; parentId?: string }
+  | { kind: 'bulkMove' }
+  | { kind: 'bulkTags' }
   | { kind: 'renameFolder'; folder: Folder }
   | { kind: 'moveFolder'; folder: Folder };
 
@@ -233,6 +245,41 @@ export default function Library() {
   const setSort = (s: Sort) => {
     setSortState(s);
     localStorage.setItem('inotes.sort', s);
+  };
+  const [groupPref, setGroupPref] = useState<GroupBy>('subject');
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  useEffect(() => {
+    const g = localStorage.getItem('inotes.groupBy') as GroupBy | null;
+    if (g) setGroupPref(g);
+    try {
+      setCollapsed(new Set(JSON.parse(localStorage.getItem('inotes.collapsed') ?? '[]')));
+    } catch {}
+  }, []);
+  const setGroupBy = (g: GroupBy) => {
+    setGroupPref(g);
+    localStorage.setItem('inotes.groupBy', g);
+  };
+  const toggleGroup = (key: string) =>
+    setCollapsed((c) => {
+      const n = new Set(c);
+      if (n.has(key)) n.delete(key);
+      else n.add(key);
+      localStorage.setItem('inotes.collapsed', JSON.stringify([...n]));
+      return n;
+    });
+  const [drawer, setDrawer] = useState(false);
+  const [selecting, setSelecting] = useState(false);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const togglePick = (id: string) =>
+    setPicked((p) => {
+      const n = new Set(p);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
+    });
+  const stopSelecting = () => {
+    setSelecting(false);
+    setPicked(new Set());
   };
   const [showSettings, setShowSettings] = useState(false);
   const [newMenu, setNewMenu] = useState(false);
@@ -289,31 +336,47 @@ export default function Library() {
   const allTags = useMemo(() => [...new Set(live.flatMap((n) => n.tags ?? []))].sort(), [all]); // eslint-disable-line react-hooks/exhaustive-deps
   const currentFolder = folders.find((f) => f.id === folderId);
   const path = folderPath(folders, folderId);
-  const subfolders = needle || tag ? [] : folders.filter((f) => f.parentId === folderId).sort((a, b) => a.name.localeCompare(b.name));
+  const subfolders = needle || tag || !folderId ? [] : folders.filter((f) => f.parentId === folderId).sort((a, b) => a.name.localeCompare(b.name));
 
-  // Searching and tag filters look across all folders; otherwise show the current folder only.
+  const known = new Set(folders.map((f) => f.id));
+  const recentCut = Date.now() - RECENT_DAYS * 86_400_000;
+  const isHome = !folderId && !tag && !view;
+  // Searching looks everywhere; otherwise the sidebar place decides.
   let shown = live.filter((n) => {
     if (needle) return n.title.toLowerCase().includes(needle) || !!n.tags?.some((t) => t.includes(needle.replace(/^#/, '')));
     if (tag) return !!n.tags?.includes(tag);
-    return n.folderId === folderId || (!!n.folderId && !folders.some((f) => f.id === n.folderId) && !folderId);
+    if (view === 'favorites') return n.favorite;
+    if (view === 'recent') return n.updatedAt >= recentCut;
+    if (view === 'unfiled') return !n.folderId || !known.has(n.folderId);
+    if (folderId) return n.folderId === folderId;
+    return true;
   });
-  if (sort === 'name') shown = [...shown].sort((a, b) => a.title.localeCompare(b.title));
+  if (view === 'recent') shown = [...shown].sort((a, b) => b.updatedAt - a.updatedAt);
+  else if (sort === 'name') shown = [...shown].sort((a, b) => a.title.localeCompare(b.title));
   else if (sort === 'manual') shown = [...shown].sort((a, b) => (a.order ?? -a.createdAt) - (b.order ?? -b.createdAt));
   else shown = [...shown].sort((a, b) => b.updatedAt - a.updatedAt);
-  const favorites = !folderId && !tag && !needle ? live.filter((n) => n.favorite).sort((a, b) => b.updatedAt - a.updatedAt) : [];
+  // Grouping by subject means nothing inside one subject or in Unfiled.
+  const groupChoices: GroupBy[] = folderId || view === 'unfiled' ? ['none', 'tag', 'date'] : ['none', 'subject', 'tag', 'date'];
+  const groupBy: GroupBy = needle ? 'none' : groupChoices.includes(groupPref) ? groupPref : 'none';
+  const groups = groupNotebooks(shown, groupBy, folders);
+  const favorites = isHome && !needle && groupBy === 'none' ? live.filter((n) => n.favorite).sort((a, b) => b.updatedAt - a.updatedAt) : [];
+  // Views that mix subjects show each notebook's subject under its title.
+  const mixed = !folderId && view !== 'unfiled' && groupBy !== 'subject';
   const ids = shown.map((n) => n.id);
 
   const sortable = useSortable(ids, {
-    enabled: !needle,
+    enabled: !needle && !selecting,
     onDrop: (id, t) => {
       if (t.dropId) {
         moveNotebook(id, t.dropId === 'root' ? undefined : t.dropId);
         return;
       }
+      if (groupBy !== 'none' || view === 'recent') return;
       if (sort !== 'manual') setSort('manual');
       reorderNotebooks(moveTo(ids, id, t.index));
     },
   });
+  const reorderable = groupBy === 'none' && view !== 'recent';
 
   const go = (q: Record<string, string | undefined>) => {
     const sp = new URLSearchParams();
@@ -322,26 +385,165 @@ export default function Library() {
   };
 
   const newNotebook = async (kind: Notebook['kind'] = 'pages') => {
-    const { pageId } = await createNotebook(kind === 'canvas' ? 'Untitled canvas' : 'Untitled notebook', kind === 'canvas' ? 'blank' : 'lined', { folderId, kind });
+    const { notebookId, pageId } = await createNotebook(kind === 'canvas' ? 'Untitled canvas' : 'Untitled notebook', kind === 'canvas' ? 'blank' : 'lined', { folderId, kind });
+    if (view === 'favorites') await db.notebooks.update(notebookId, { favorite: true });
+    if (tag) await setNotebookTags(notebookId, [tag]);
     router.push(`/editor?id=${pageId}`);
   };
 
-  if (view === 'trash') return <Trash />;
+  const dialogs = () => (
+    <>
+      {dialog?.kind === 'move' && (
+        <Dialog title={`Move “${dialog.nb.title}”`} onClose={() => setDialog(null)}>
+          <FolderPicker
+            folders={folders}
+            value={dialog.nb.folderId}
+            onPick={(id) => {
+              moveNotebook(dialog.nb.id, id);
+              setDialog(null);
+            }}
+          />
+        </Dialog>
+      )}
+      {dialog?.kind === 'moveFolder' && (
+        <Dialog title={`Move subject “${dialog.folder.name}”`} onClose={() => setDialog(null)}>
+          <FolderPicker
+            folders={folders}
+            value={dialog.folder.parentId}
+            exclude={dialog.folder.id}
+            onPick={(id) => {
+              db.folders.where('id').equals(dialog.folder.id).modify((f) => {
+                if (id) f.parentId = id;
+                else delete f.parentId;
+                f.updatedAt = Date.now();
+              });
+              setDialog(null);
+            }}
+          />
+        </Dialog>
+      )}
+      {dialog?.kind === 'tags' && (
+        <Dialog title={`Tags for “${dialog.nb.title}”`} onClose={() => setDialog(null)}>
+          <TagEditor
+            tags={dialog.nb.tags ?? []}
+            all={allTags}
+            onSave={(t) => {
+              setNotebookTags(dialog.nb.id, t);
+              setDialog(null);
+            }}
+          />
+        </Dialog>
+      )}
+      {dialog?.kind === 'newFolder' && (
+        <NameDialog
+          title={dialog.parentId ? `New subject in “${folders.find((f) => f.id === dialog.parentId)?.name ?? ''}”` : 'New subject'}
+          initial=""
+          onSave={(n) => createFolder(n, dialog.parentId)}
+          onClose={() => setDialog(null)}
+        />
+      )}
+      {dialog?.kind === 'renameFolder' && (
+        <NameDialog title="Rename subject" initial={dialog.folder.name} onSave={(n) => renameFolder(dialog.folder.id, n)} onClose={() => setDialog(null)} />
+      )}
+      {dialog?.kind === 'bulkMove' && (
+        <Dialog title={`Move ${picked.size} notebook${picked.size === 1 ? '' : 's'}`} onClose={() => setDialog(null)}>
+          <FolderPicker
+            folders={folders}
+            onPick={(id) => {
+              moveNotebooks([...picked], id);
+              setDialog(null);
+              stopSelecting();
+            }}
+          />
+        </Dialog>
+      )}
+      {dialog?.kind === 'bulkTags' && (
+        <Dialog title={`Add tags to ${picked.size} notebook${picked.size === 1 ? '' : 's'}`} onClose={() => setDialog(null)}>
+          <TagEditor
+            tags={[]}
+            all={allTags}
+            onSave={(t) => {
+              addNotebookTags([...picked], t);
+              setDialog(null);
+              stopSelecting();
+            }}
+          />
+        </Dialog>
+      )}
+    </>
+  );
+
+  const sidebar = (
+    <LibrarySidebar
+      folders={folders}
+      notebooks={live}
+      tags={allTags}
+      trashCount={trashCount ?? 0}
+      place={{ folderId, tag, view }}
+      overDrop={sortable.overDrop}
+      open={drawer}
+      pinned={settings.librarySidebar}
+      onClose={() => setDrawer(false)}
+      onGo={(q) => {
+        stopSelecting();
+        go(q);
+      }}
+      onNewSubject={(parentId) => setDialog({ kind: 'newFolder', parentId })}
+      onRenameSubject={(f) => setDialog({ kind: 'renameFolder', folder: f })}
+      onMoveSubject={(f) => setDialog({ kind: 'moveFolder', folder: f })}
+    />
+  );
+  const toggleSidebar = () => {
+    if (window.matchMedia('(min-width: 1024px)').matches) setSettings({ librarySidebar: !settings.librarySidebar });
+    else setDrawer(true);
+  };
+  const title = tag ? `#${tag}` : view === 'favorites' ? 'Favorites' : view === 'recent' ? 'Recent' : view === 'unfiled' ? 'Unfiled' : (currentFolder?.name ?? 'All notebooks');
+
+  if (view === 'trash')
+    return (
+      <div className="flex min-h-full">
+        {sidebar}
+        <div className="flex-1 min-w-0">
+          <Trash />
+        </div>
+        {dialogs()}
+      </div>
+    );
+
+  const openHref = (nb: Notebook) => (nb.kind === 'canvas' && pageInfo?.first.get(nb.id) ? `/editor?id=${pageInfo.first.get(nb.id)!.id}` : `/notebook?id=${nb.id}`);
+  const onCardClick = (e: React.MouseEvent, nb: Notebook) => {
+    if (!selecting) return;
+    e.preventDefault();
+    togglePick(nb.id);
+  };
 
   const grid = (list: Notebook[], sortableGrid: boolean) => (
     <div className="grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-x-6 gap-y-8">
       {list.map((nb, i) => {
-        const dragging = sortableGrid && sortable.dragId === nb.id;
-        const before = sortableGrid && sortable.dragId && sortable.overIndex === i;
-        const after = sortableGrid && sortable.dragId && sortable.overIndex === list.length && i === list.length - 1;
+        const draggable = sortableGrid && !selecting;
+        const dragging = draggable && sortable.dragId === nb.id;
+        const showSlot = draggable && reorderable && !!sortable.dragId && !sortable.overDrop;
+        const before = showSlot && sortable.overIndex === ids.indexOf(nb.id);
+        const after = showSlot && sortable.overIndex === ids.length && nb.id === ids.at(-1);
+        const isPicked = picked.has(nb.id);
+        const subject = mixed ? rootFolder(folders, nb.folderId) : undefined;
         return (
-          <div key={nb.id} className="relative group" {...(sortableGrid ? sortable.itemProps(nb.id) : {})}>
+          <div key={nb.id} className="relative group" {...(draggable ? sortable.itemProps(nb.id) : {})}>
             {before && <div className="absolute -left-3.5 top-0 bottom-10 w-1 rounded bg-blue-500" />}
             {after && <div className="absolute -right-3.5 top-0 bottom-10 w-1 rounded bg-blue-500" />}
-            <Link href={`/notebook?id=${nb.id}`} className={`block ${dragging ? 'opacity-30' : ''}`} draggable={false}>
-              <div className="relative transition-transform group-hover:-translate-y-1 group-active:scale-95">
-                <NotebookCover nb={nb} firstPage={pageInfo?.first.get(nb.id)} />
-                <button
+            <Link href={openHref(nb)} onClick={(e) => onCardClick(e, nb)} className={`block ${dragging ? 'opacity-30' : ''}`} draggable={false}>
+              <div className={`relative transition-transform ${selecting ? '' : 'group-hover:-translate-y-1'} group-active:scale-95`}>
+                <NotebookCover nb={nb} firstPage={pageInfo?.first.get(nb.id)} className={isPicked ? 'ring-4 ring-blue-500' : ''} />
+                {selecting && (
+                  <span
+                    className={`absolute top-2 left-5 h-7 w-7 grid place-items-center rounded-full shadow ${
+                      isPicked ? 'bg-blue-600 text-white' : 'bg-white/90 ring-2 ring-slate-300'
+                    }`}
+                  >
+                    {isPicked && <CheckIcon size={16} />}
+                  </span>
+                )}
+                {!selecting && <button
                   className={`absolute top-2 right-2 h-8 w-8 grid place-items-center rounded-full backdrop-blur bg-white/80 shadow-sm ${
                     nb.favorite ? 'text-amber-500' : 'text-slate-400 opacity-0 group-hover:opacity-100'
                   }`}
@@ -352,18 +554,24 @@ export default function Library() {
                   }}
                 >
                   <StarIcon size={16} className={nb.favorite ? 'fill-current' : ''} />
-                </button>
+                </button>}
               </div>
             </Link>
             <div className="mt-3 px-0.5 flex gap-1">
-              <Link href={`/notebook?id=${nb.id}`} className="flex-1 min-w-0" draggable={false}>
+              <Link href={openHref(nb)} onClick={(e) => onCardClick(e, nb)} className="flex-1 min-w-0" draggable={false}>
                 <div className="font-semibold text-sm leading-snug line-clamp-2">{nb.title}</div>
                 <div className="text-xs text-slate-500 mt-0.5">
                   {pageInfo?.counts.get(nb.id) ?? 0} page{pageInfo?.counts.get(nb.id) === 1 ? '' : 's'} · {timeAgo(nb.updatedAt)}
                 </div>
+                {subject && (
+                  <div className="flex items-center gap-1.5 text-xs text-slate-500 mt-0.5 truncate">
+                    <span className="h-2 w-2 rounded-full shrink-0" style={{ background: subject.color ?? '#94a3b8' }} />
+                    {subject.name}
+                  </div>
+                )}
                 {!!nb.tags?.length && <div className="text-xs text-blue-600 dark:text-blue-400 truncate mt-0.5">{nb.tags.map((t) => `#${t}`).join(' ')}</div>}
               </Link>
-              <div className="relative">
+              <div className={`relative ${selecting ? 'invisible' : ''}`}>
                 <button
                   className="h-7 w-7 grid place-items-center rounded-lg text-slate-500 hover:bg-black/5 dark:hover:bg-white/10"
                   title="More"
@@ -379,7 +587,7 @@ export default function Library() {
                         <StarIcon size={18} /> {nb.favorite ? 'Remove from favorites' : 'Add to favorites'}
                       </button>
                       <button className={menuItem} onClick={() => setDialog({ kind: 'move', nb })}>
-                        <FolderIcon size={18} /> Move to folder…
+                        <FolderIcon size={18} /> Move to subject…
                       </button>
                       <button className={menuItem} onClick={() => setDialog({ kind: 'tags', nb })}>
                         <TagIcon size={18} /> Tags…
@@ -403,22 +611,24 @@ export default function Library() {
   );
 
   const sectionTitle = 'text-xs font-semibold uppercase tracking-wider text-slate-500 mb-4';
+  const bulkBtn = 'inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 hover:bg-black/5 dark:hover:bg-white/10 disabled:opacity-40';
   const headerBtn = 'h-10 rounded-xl ring-1 ring-black/10 dark:ring-white/10 bg-white dark:bg-slate-800';
   const dragged = sortable.dragId ? live.find((n) => n.id === sortable.dragId) : undefined;
 
   return (
-    <main className="min-h-full max-w-6xl mx-auto px-6 pb-20 pt-[max(2rem,env(safe-area-inset-top))]">
+    <div className="flex min-h-full">
+    {sidebar}
+    <main className="flex-1 min-w-0 max-w-6xl mx-auto px-6 pb-28 pt-[max(2rem,env(safe-area-inset-top))]">
       <SignInResult />
       <header className="flex flex-wrap items-center gap-3 mb-6">
+        <button className={`${headerBtn} w-10 grid place-items-center shrink-0`} onClick={toggleSidebar} title="Subjects">
+          <SidebarIcon size={18} />
+        </button>
         <div className="mr-auto min-w-0">
-          {(folderId || tag) && (
+          {folderId && (
             <nav className="flex flex-wrap items-center gap-1 text-sm text-blue-600 dark:text-blue-400 mb-1 -ml-1">
-              <button
-                className={`inline-flex items-center gap-0.5 rounded-md px-1 ${sortable.overDrop === 'root' ? 'bg-blue-500/20' : ''}`}
-                data-drop-id={folderId ? 'root' : undefined}
-                onClick={() => go({})}
-              >
-                <BackIcon size={16} /> Notebooks
+              <button className="inline-flex items-center gap-0.5 rounded-md px-1" onClick={() => go({})}>
+                <BackIcon size={16} /> All
               </button>
               {path.slice(0, -1).map((f) => (
                 <button key={f.id} className={`rounded-md px-1 ${sortable.overDrop === f.id ? 'bg-blue-500/20' : ''}`} data-drop-id={f.id} onClick={() => go({ folder: f.id })}>
@@ -427,11 +637,14 @@ export default function Library() {
               ))}
             </nav>
           )}
-          <h1 className="text-3xl font-bold tracking-tight truncate">{tag ? `#${tag}` : (currentFolder?.name ?? 'Notebooks')}</h1>
+          <h1 className="flex items-center gap-2.5 text-3xl font-bold tracking-tight truncate">
+            {currentFolder && <span className="h-4 w-4 rounded-full shrink-0" style={{ background: currentFolder.color ?? '#94a3b8' }} />}
+            {title}
+          </h1>
           {all && (
             <p className="text-sm text-slate-500 mt-0.5">
               {shown.length} notebook{shown.length === 1 ? '' : 's'}
-              {!!subfolders.length && ` · ${subfolders.length} folder${subfolders.length === 1 ? '' : 's'}`}
+              {!!subfolders.length && ` · ${subfolders.length} sub-subject${subfolders.length === 1 ? '' : 's'}`}
             </p>
           )}
         </div>
@@ -445,11 +658,27 @@ export default function Library() {
             className="w-56 h-10 rounded-xl bg-white dark:bg-slate-800 ring-1 ring-black/10 dark:ring-white/10 pl-9 pr-3 text-sm outline-none focus:ring-2 focus:ring-blue-500"
           />
         </label>
-        <select value={sort} onChange={(e) => setSort(e.target.value as Sort)} className={`${headerBtn} px-3 text-sm`} title="Sort">
-          <option value="recent">Recent</option>
-          <option value="name">Name</option>
-          <option value="manual">My order</option>
+        <select value={groupBy} onChange={(e) => setGroupBy(e.target.value as GroupBy)} className={`${headerBtn} px-3 text-sm`} title="Group" disabled={!!needle}>
+          {groupChoices.map((g) => (
+            <option key={g} value={g}>
+              {g === 'none' ? 'No groups' : `By ${g}`}
+            </option>
+          ))}
         </select>
+        {view !== 'recent' && (
+          <select value={sort} onChange={(e) => setSort(e.target.value as Sort)} className={`${headerBtn} px-3 text-sm`} title="Sort">
+            <option value="recent">Recent</option>
+            <option value="name">Name</option>
+            <option value="manual">My order</option>
+          </select>
+        )}
+        <button
+          className={`${headerBtn} w-10 grid place-items-center ${selecting ? 'text-blue-600 ring-blue-500' : ''}`}
+          onClick={() => (selecting ? stopSelecting() : setSelecting(true))}
+          title="Select notebooks"
+        >
+          <SelectIcon size={18} />
+        </button>
         <button className={`${headerBtn} w-10 grid place-items-center ${showSettings ? 'text-blue-600' : ''}`} onClick={() => setShowSettings((s) => !s)} title="Settings">
           <SettingsIcon size={18} />
         </button>
@@ -477,8 +706,8 @@ export default function Library() {
                     Canvas<span className="block text-xs text-slate-500">One page that grows as you write</span>
                   </span>
                 </button>
-                <button className={menuItem} onClick={() => setDialog({ kind: 'newFolder' })}>
-                  <FolderIcon size={18} /> Folder
+                <button className={menuItem} onClick={() => setDialog({ kind: 'newFolder', parentId: folderId })}>
+                  <FolderIcon size={18} /> {folderId ? 'Sub-subject' : 'Subject'}
                 </button>
               </div>
             </>
@@ -573,25 +802,6 @@ export default function Library() {
         </section>
       )}
 
-      {!folderId && !needle && (allTags.length > 0 || !!trashCount) && (
-        <div className="flex flex-wrap items-center gap-2 mb-8 text-sm">
-          {allTags.map((t) => (
-            <button
-              key={t}
-              className={`rounded-full px-3 py-1 ring-1 ${tag === t ? 'bg-blue-600 text-white ring-blue-600' : 'ring-black/10 dark:ring-white/15 bg-white dark:bg-slate-800'}`}
-              onClick={() => go(tag === t ? {} : { tag: t })}
-            >
-              #{t}
-            </button>
-          ))}
-          {!!trashCount && (
-            <Link href="/?view=trash" className="ml-auto inline-flex items-center gap-1.5 text-slate-500 hover:text-red-600">
-              <TrashIcon size={16} /> Trash ({trashCount})
-            </Link>
-          )}
-        </div>
-      )}
-
       {all && live.length === 0 && !folderId && !folders.length && (
         <div className="flex flex-col items-center text-center py-24">
           <div className="h-20 w-20 rounded-3xl bg-blue-600/10 text-blue-600 grid place-items-center mb-6">
@@ -628,7 +838,7 @@ export default function Library() {
 
       {subfolders.length > 0 && (
         <section className="mb-12">
-          <h2 className={sectionTitle}>Folders</h2>
+          <h2 className={sectionTitle}>Sub-subjects</h2>
           <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-3">
             {subfolders.map((f) => {
               const count = live.filter((n) => n.folderId === f.id).length;
@@ -641,7 +851,9 @@ export default function Library() {
                   }`}
                 >
                   <button className="flex flex-1 min-w-0 items-center gap-3 text-left" onClick={() => go({ folder: f.id })}>
-                    <FolderIcon size={28} className="text-blue-500 shrink-0" />
+                    <span className="shrink-0" style={{ color: f.color ?? '#3b82f6' }}>
+                      <FolderIcon size={28} />
+                    </span>
                     <span className="min-w-0">
                       <span className="block font-semibold text-sm truncate">{f.name}</span>
                       <span className="block text-xs text-slate-500">
@@ -660,10 +872,10 @@ export default function Library() {
                           Rename…
                         </button>
                         <button className={menuItem} onClick={() => setDialog({ kind: 'moveFolder', folder: f })}>
-                          Move to…
+                          Move into…
                         </button>
                         <button className={`${menuItem} text-red-600`} onClick={() => deleteFolder(f.id)}>
-                          Delete folder (keeps notebooks)
+                          Delete subject (keeps notebooks)
                         </button>
                       </div>
                     </>
@@ -682,24 +894,106 @@ export default function Library() {
         </section>
       )}
 
-      {shown.length > 0 && (
+      {shown.length > 0 && groupBy === 'none' && (
         <section>
           <h2 className={sectionTitle}>
-            {needle ? 'Notebooks' : sort === 'recent' ? 'Recent' : sort === 'name' ? 'All notebooks' : 'My order'}
-            {!needle && <span className="normal-case tracking-normal font-normal ml-2 text-slate-400">· hold a notebook to drag it into a folder or new spot</span>}
+            {needle ? 'Notebooks' : favorites.length ? 'All notebooks' : ''}
+            {!needle && !selecting && (
+              <span className="normal-case tracking-normal font-normal text-slate-400">
+                {favorites.length ? ' · ' : ''}hold a notebook to drag it onto a subject{reorderable ? ' or a new spot' : ''}
+              </span>
+            )}
           </h2>
           {grid(shown, true)}
         </section>
       )}
 
-      {all && folderId && !shown.length && !subfolders.length && (
+      {shown.length > 0 &&
+        groupBy !== 'none' &&
+        groups.map((g) => {
+          const closed = collapsed.has(g.key);
+          const fid = g.key.startsWith('f:') ? g.key.slice(2) : g.key === 'unfiled' ? 'root' : undefined;
+          return (
+            <section key={g.key} className="mb-10">
+              <h2
+                data-drop-id={fid}
+                className={`-mx-2 mb-4 flex items-center gap-2 rounded-lg px-2 py-1 ${fid && sortable.overDrop === fid ? 'ring-2 ring-blue-500 bg-blue-500/10' : ''}`}
+              >
+                <button className="flex items-center gap-2 text-left" onClick={() => toggleGroup(g.key)}>
+                  <ChevronIcon size={16} className={`text-slate-400 transition-transform ${closed ? '' : 'rotate-90'}`} />
+                  {g.color && <span className="h-3 w-3 rounded-full" style={{ background: g.color }} />}
+                  <span className="text-sm font-semibold">{g.label}</span>
+                  <span className="text-sm text-slate-400">{g.notebooks.length}</span>
+                </button>
+                {g.key.startsWith('f:') && (
+                  <button className="ml-auto text-xs text-blue-600 dark:text-blue-400" onClick={() => go({ folder: g.key.slice(2) })}>
+                    Open
+                  </button>
+                )}
+              </h2>
+              {!closed && grid(g.notebooks, true)}
+            </section>
+          );
+        })}
+
+      {selecting && (
+        <div className={`${card} fixed bottom-[max(1.5rem,env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-40 flex flex-wrap items-center justify-center gap-1 px-3 py-2 text-sm`}>
+          <span className="px-2 font-semibold tabular-nums">{picked.size} selected</span>
+          <button className={bulkBtn} onClick={() => setPicked(picked.size === shown.length ? new Set() : new Set(ids))}>
+            {picked.size === shown.length && shown.length ? 'Select none' : 'Select all'}
+          </button>
+          <span className="h-6 w-px bg-black/10 dark:bg-white/10 mx-1" />
+          <button className={bulkBtn} disabled={!picked.size} onClick={() => setDialog({ kind: 'bulkMove' })}>
+            <FolderIcon size={16} /> Move
+          </button>
+          <button className={bulkBtn} disabled={!picked.size} onClick={() => setDialog({ kind: 'bulkTags' })}>
+            <TagIcon size={16} /> Tag
+          </button>
+          <button
+            className={bulkBtn}
+            disabled={!picked.size}
+            onClick={() => {
+              setFavorite([...picked], !live.filter((n) => picked.has(n.id)).every((n) => n.favorite));
+              stopSelecting();
+            }}
+          >
+            <StarIcon size={16} /> Favorite
+          </button>
+          <button
+            className={bulkBtn}
+            disabled={!picked.size}
+            onClick={async () => {
+              for (const id of picked) await duplicateNotebook(id);
+              stopSelecting();
+            }}
+          >
+            <CopyIcon size={16} /> Duplicate
+          </button>
+          <button
+            className={`${bulkBtn} text-red-600`}
+            disabled={!picked.size}
+            onClick={() => {
+              trashNotebooks([...picked]);
+              stopSelecting();
+            }}
+          >
+            <TrashIcon size={16} /> Trash
+          </button>
+          <button className="ml-1 rounded-lg bg-blue-600 text-white font-semibold px-3 py-1.5" onClick={stopSelecting}>
+            Done
+          </button>
+        </div>
+      )}
+
+      {all && !needle && !shown.length && !subfolders.length && (live.length > 0 || folderId) && (
         <div className="text-center text-slate-500 py-16">
-          This folder is empty.{' '}
+          {folderId ? 'This subject is empty.' : view === 'favorites' ? 'No favorites yet. Tap the star on a notebook.' : 'Nothing here yet.'}{' '}
           <button className="text-blue-600" onClick={() => newNotebook()}>
             Create a notebook here
           </button>
         </div>
       )}
+      {dialogs()}
 
       {dragged && sortable.pos && (
         <div className="fixed z-50 pointer-events-none w-28 -translate-x-1/2 -translate-y-1/2 rotate-3 opacity-90" style={{ left: sortable.pos.x, top: sortable.pos.y }}>
@@ -707,54 +1001,8 @@ export default function Library() {
         </div>
       )}
 
-      {dialog?.kind === 'move' && (
-        <Dialog title={`Move “${dialog.nb.title}”`} onClose={() => setDialog(null)}>
-          <FolderPicker
-            folders={folders}
-            value={dialog.nb.folderId}
-            onPick={(id) => {
-              moveNotebook(dialog.nb.id, id);
-              setDialog(null);
-            }}
-          />
-        </Dialog>
-      )}
-      {dialog?.kind === 'moveFolder' && (
-        <Dialog title={`Move folder “${dialog.folder.name}”`} onClose={() => setDialog(null)}>
-          <FolderPicker
-            folders={folders}
-            value={dialog.folder.parentId}
-            exclude={dialog.folder.id}
-            onPick={(id) => {
-              db.folders.where('id').equals(dialog.folder.id).modify((f) => {
-                if (id) f.parentId = id;
-                else delete f.parentId;
-                f.updatedAt = Date.now();
-              });
-              setDialog(null);
-            }}
-          />
-        </Dialog>
-      )}
-      {dialog?.kind === 'tags' && (
-        <Dialog title={`Tags for “${dialog.nb.title}”`} onClose={() => setDialog(null)}>
-          <TagEditor
-            tags={dialog.nb.tags ?? []}
-            all={allTags}
-            onSave={(t) => {
-              setNotebookTags(dialog.nb.id, t);
-              setDialog(null);
-            }}
-          />
-        </Dialog>
-      )}
-      {dialog?.kind === 'newFolder' && (
-        <NameDialog title={currentFolder ? `New folder in “${currentFolder.name}”` : 'New folder'} initial="New folder" onSave={(n) => createFolder(n, folderId)} onClose={() => setDialog(null)} />
-      )}
-      {dialog?.kind === 'renameFolder' && (
-        <NameDialog title="Rename folder" initial={dialog.folder.name} onSave={(n) => renameFolder(dialog.folder.id, n)} onClose={() => setDialog(null)} />
-      )}
     </main>
+    </div>
   );
 }
 

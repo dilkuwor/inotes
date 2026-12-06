@@ -11,6 +11,10 @@ export interface Folder {
   name: string;
   /** Parent folder; undefined at the top level. */
   parentId?: string;
+  /** Subject color (shown as a dot in the sidebar and on covers). */
+  color?: string;
+  /** Manual position among its siblings. */
+  order?: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -46,8 +50,15 @@ export interface Page {
   /** Asset id of a background image (e.g. an imported PDF page). */
   backgroundId?: string;
   tags?: string[];
+  /** Set on the page that starts a section; the section runs until the next marked page. */
+  section?: SectionMark;
   deletedAt?: number;
   updatedAt: number;
+}
+
+export interface SectionMark {
+  name: string;
+  color: string;
 }
 
 export interface Stroke {

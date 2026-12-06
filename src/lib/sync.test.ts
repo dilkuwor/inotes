@@ -68,6 +68,19 @@ describe('applyRemote', () => {
     expect(await db.changes.count()).toBe(0);
   });
 
+  it('syncs section markers and subject colors as ordinary fields', async () => {
+    const page = { id: 'p9', notebookId: 'n9', order: 0, template: 'lined' as const, updatedAt: 1, section: { name: 'Lab', color: '#16a34a' } };
+    const folder = { id: 'f9', name: 'Bio', color: '#dc2626', createdAt: 1, updatedAt: 1 };
+    await applyRemote([
+      { tbl: 'pages', id: 'p9', t: 5, deleted: false, data: page },
+      { tbl: 'folders', id: 'f9', t: 5, deleted: false, data: folder },
+    ]);
+    expect((await db.pages.get('p9'))?.section).toEqual({ name: 'Lab', color: '#16a34a' });
+    expect((await db.folders.get('f9'))?.color).toBe('#dc2626');
+    await db.pages.update('p9', { section: { name: 'Lab 2', color: '#000' } });
+    expect((await db.changes.toArray()).map((c) => c.key)).toEqual(['pages/p9']);
+  });
+
   it('keeps a newer local edit and drops an older one', async () => {
     await db.strokes.add(stroke('s1', 'p1', 'red'));
     const local = (await db.changes.get('strokes/s1'))!;

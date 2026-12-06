@@ -33,11 +33,12 @@ import {
   type Xform,
 } from '@/lib/ink';
 import { recognizeShape } from '@/lib/shapes';
-import { addImageAsset, addPage, copyAsset, getPages } from '@/lib/repo';
+import { addImageAsset, addPage, copyAsset, getPages, startSection } from '@/lib/repo';
 import { exportPagePNG } from '@/lib/files';
 import { onRemoteChange, useSync } from '@/lib/sync';
 import { aiBlocker, convertInk, transcribePage } from '@/lib/ai';
 import { TEMPLATES } from '@/lib/templates';
+import { sectionOfPage } from '@/lib/sections';
 import {
   HL_COLORS,
   HL_WIDTHS,
@@ -67,6 +68,7 @@ import {
   PenIcon,
   PasteIcon,
   PlusIcon,
+  SectionIcon,
   ShapesIcon,
   RedoIcon,
   RulerIcon,
@@ -1635,6 +1637,7 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
 
   const list = pages ?? [];
   const currentPage = list[current];
+  const curSection = currentPage ? sectionOfPage(list, currentPage.id) : undefined;
   const isInk = tool === 'pen' || tool === 'highlighter';
   const ink = isInk ? settings[tool] : settings.pen;
   const widths = tool === 'highlighter' ? HL_WIDTHS : PEN_WIDTHS;
@@ -1681,7 +1684,16 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
           </button>
           <div className="min-w-0 ml-1 leading-tight">
             <div className="text-sm font-semibold truncate">{notebook?.title ?? ''}</div>
-            <div className="text-xs text-slate-500">{list.length ? `Page ${current + 1} of ${list.length}` : ''}</div>
+            <div className="flex items-center gap-1.5 text-xs text-slate-500">
+              {curSection?.startId && (
+                <>
+                  <span className="h-2 w-2 rounded-full" style={{ background: curSection.color }} />
+                  <span className="truncate max-w-40">{curSection.name}</span>
+                  <span>·</span>
+                </>
+              )}
+              {list.length ? `Page ${current + 1} of ${list.length}` : ''}
+            </div>
           </div>
           <div className="ml-auto flex items-center gap-1">
             <button className={iconBtn} title="Focus mode" onClick={() => setFocus(true)}>
@@ -1703,6 +1715,12 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
           <aside className="w-36 shrink-0 overflow-y-auto border-r border-black/5 dark:border-white/10 bg-white/60 dark:bg-slate-900/60 p-3 space-y-3">
             {list.map((p, i) => (
               <button key={p.id} className="block w-full text-center" onClick={() => scrollToPage(i)}>
+                {p.section && (
+                  <span className="flex items-center gap-1.5 mb-1.5 pt-1 text-left text-xs font-semibold border-b-2 pb-1" style={{ borderColor: p.section.color }}>
+                    <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: p.section.color }} />
+                    <span className="truncate">{p.section.name}</span>
+                  </span>
+                )}
                 <PageThumb
                   page={p}
                   scale={0.2}
@@ -1970,6 +1988,18 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
               <MenuRow icon={<FitIcon size={18} />} onClick={() => { fitWidth(); setPopover(null); }}>
                 Fit page to width
               </MenuRow>
+              {currentPage && !currentPage.section && !isCanvasNb && (
+                <MenuRow
+                  icon={<SectionIcon size={18} />}
+                  onClick={() => {
+                    setPopover(null);
+                    const name = window.prompt('Section name (starts at this page)');
+                    if (name?.trim()) startSection(currentPage.id, name);
+                  }}
+                >
+                  Start a section at this page…
+                </MenuRow>
+              )}
               {sync.ai && (
                 <MenuRow
                   icon={<SparkleIcon size={18} />}

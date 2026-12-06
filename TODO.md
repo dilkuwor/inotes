@@ -23,6 +23,9 @@ Live: https://inotes.bytetech.cloud · Every push to `main` redeploys via Dockya
     summarize, flashcards, daily usage limit, consent prompt
   - Organization: nested folders, tags, drag-and-drop reordering, duplicate / move pages, 30-day trash
   - Read-only share links (`/share/<token>`)
+- [x] Organization round: subjects sidebar (colored, nested, drag notebooks onto them, Favorites /
+      Recent / Unfiled / Tags / Trash), library grouping by subject / tag / date, notebook sections
+      (ring-binder tabs), bulk select for notebooks and pages
 
 ## Needs setup
 - [ ] `dockyard env ANTHROPIC_API_KEY=…` then `dockyard redeploy` to switch on the AI features
