@@ -19,11 +19,25 @@ type StrokeLike = Pick<Stroke, 'tool' | 'width' | 'points' | 'simulate'>;
 
 type Bitmap = CanvasImageSource & { width: number; height: number };
 
+/**
+ * Pencil pressure jitters from sample to sample; fed straight into the width it makes light
+ * writing flicker thick-thin (a beaded, dotted look). Ease it a little along the stroke.
+ */
+export function smoothPressure(points: Point[], k = 0.3): Point[] {
+  if (points.length < 3) return points;
+  let p = points[0][2] ?? 0.5;
+  return points.map((q) => {
+    p += ((q[2] ?? 0.5) - p) * k;
+    return [q[0], q[1], p];
+  });
+}
+
 export function outline(s: StrokeLike, last = true) {
   const hl = s.tool === 'highlighter';
-  return getStroke(s.points, {
+  return getStroke(s.simulate ? s.points : smoothPressure(s.points), {
     size: hl ? s.width * 6 : s.width * 2,
-    thinning: hl ? 0 : 0.5,
+    // Thin pens thin less with light pressure, so they never break up into a hairline.
+    thinning: hl ? 0 : s.width < 1.3 ? 0.3 : 0.5,
     smoothing: 0.5,
     streamline: hl ? 0.6 : 0.45,
     simulatePressure: hl ? false : !!s.simulate,

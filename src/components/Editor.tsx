@@ -119,6 +119,12 @@ const MARGIN = 24;
 const TOP = 76;
 /** Touches this soon after the Pencil lifts or hovers are treated as a resting palm. */
 const PALM_WINDOW_MS = 400;
+/**
+ * iPadOS sometimes cancels a fast Pencil stroke mid-way (it guesses a system gesture or
+ * Scribble). If the Pencil comes back down this soon and this close, carry on the same stroke.
+ */
+const RESUME_MS = 150;
+const RESUME_PX = 60;
 const MIN_ZOOM = 0.2;
 const MAX_ZOOM = 6;
 const ERASER_R = 12;
@@ -205,6 +211,11 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
   const penDown = useRef(false);
   /** Palm rejection: when the Pencil last lifted or hovered, and the view before the first finger landed. */
   const penSeen = useRef(0);
+  /** A Pencil stroke iPadOS cancelled, kept briefly in case the Pencil continues it. */
+  const cancelled = useRef<{ a: Action & { kind: 'draw' }; t: number; at: Pt; timer: ReturnType<typeof setTimeout> } | null>(null);
+  /** Pencil event counts, shown with ?inkdebug=1 to diagnose broken strokes on a device. */
+  const inkStats = useRef({ down: 0, up: 0, cancel: 0, resumed: 0, moves: 0, coalesced: 0, strokes: 0, lastPts: 0 });
+  const [inkDebug, setInkDebug] = useState<string | null>(null);
   const viewBeforeTouch = useRef<View | null>(null);
   const hidden = useRef(new Set<string>());
   const hoverRef = useRef<Pt | null>(null);
@@ -220,7 +231,7 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
   const tempStrokes = useRef(new Map<string, Stroke[]>());
   const layout = useRef({ tops: [] as number[], total: 0, maxW: PAGE_W });
   const isCanvas = useRef(false);
-  const cache = useRef(new Map<string, { c: HTMLCanvasElement; sig: string; scale: number }>());
+  const cache = useRef(new Map<string, { c: HTMLCanvasElement; sig: string; scale: number; stale: boolean }>());
   const bitmapGen = useRef(0);
   const reRender = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const editingRef = useRef<Item | null>(null);
@@ -441,8 +452,9 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
   /** Pages are cached as bitmaps at the current zoom so panning doesn't redraw thousands of strokes. */
   const cachedPage = (p: Page, d: PageDoc) => {
     const { dpr } = sizeRef.current;
-    const target = viewRef.current.s * dpr;
-    const scale = Math.pow(2, Math.round(Math.log2(target) * 2) / 2);
+    // Exactly the screen's scale, so the bitmap is copied pixel for pixel: resampling a
+    // cached page smears thin ink into uneven, dotted-looking lines.
+    const scale = viewRef.current.s * dpr;
     const w = Math.ceil(pageW(p) * scale);
     const h = Math.ceil(pageH(p) * scale);
     if (w * h > 24_000_000 || w > 8192 || h > 8192) return null; // too big at this zoom: draw directly
@@ -450,13 +462,15 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
     const have = cache.current.get(p.id);
     if (have && have.sig === sig) {
       if (have.scale === scale) return have;
-      // While zooming, reuse the old bitmap and re-render once the gesture settles.
-      clearTimeout(reRender.current);
-      reRender.current = setTimeout(() => {
-        cache.current.forEach((c) => (c.scale = -1));
-        scheduleDraw(true);
-      }, 180);
-      if (gestureRef.current?.d !== undefined || inertia.current) return have;
+      // While the zoom is changing, reuse the old bitmap (stretched) and re-render once it settles.
+      if (!have.stale) {
+        clearTimeout(reRender.current);
+        reRender.current = setTimeout(() => {
+          cache.current.forEach((c) => (c.stale = true));
+          scheduleDraw(true);
+        }, 180);
+        return have;
+      }
     }
     const c = have?.c ?? document.createElement('canvas');
     c.width = w;
@@ -464,7 +478,7 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
     const ctx = c.getContext('2d')!;
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
     paintPage(ctx, p, d, false);
-    const entry = { c, sig, scale };
+    const entry = { c, sig, scale, stale: false };
     cache.current.set(p.id, entry);
     return entry;
   };
@@ -496,7 +510,14 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
         ctx.shadowBlur = 16 * v.s;
         ctx.fillRect(0, 0, pageW(p), pageH(p));
         ctx.restore();
-        ctx.drawImage(cached.c, 0, 0, pageW(p), pageH(p));
+        if (cached.scale === v.s * sizeRef.current.dpr) {
+          // Same scale as the screen: copy it 1:1 onto whole device pixels, so thin ink stays crisp.
+          const { dpr } = sizeRef.current;
+          ctx.save();
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.drawImage(cached.c, Math.round(dpr * v.x), Math.round(dpr * (v.y + tops[i] * v.s)));
+          ctx.restore();
+        } else ctx.drawImage(cached.c, 0, 0, pageW(p), pageH(p));
       } else if (!special || !d) {
         paintPage(ctx, p, d, true);
       } else {
@@ -618,10 +639,12 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
     const s = viewRef.current.s;
     const a = actionRef.current;
     if (rulerRef.current) drawRuler(ctx, rulerRef.current, s);
-    if (a?.kind === 'draw') {
+    // A stroke iPadOS cancelled stays on screen while we wait to see if the Pencil continues it.
+    for (const d of [a, cancelled.current?.a]) {
+      if (d?.kind !== 'draw') continue;
       ctx.save();
-      ctx.translate(0, a.top);
-      drawLiveStroke(ctx, a.stroke);
+      ctx.translate(0, d.top);
+      drawLiveStroke(ctx, d.stroke);
       ctx.restore();
     }
     ctx.lineWidth = 1.5 / s;
@@ -833,6 +856,19 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [notebook?.kind]);
 
+  // ?inkdebug=1 shows live Pencil event counts (for diagnosing broken strokes on a device).
+  useEffect(() => {
+    if (!new URLSearchParams(window.location.search).has('inkdebug')) return;
+    const id = setInterval(() => {
+      const st = inkStats.current;
+      setInkDebug(
+        `down ${st.down} · up ${st.up} · cancel ${st.cancel} · resumed ${st.resumed} · strokes ${st.strokes} · last ${st.lastPts} pts · ` +
+          `moves ${st.moves} · coalesced ${st.coalesced}${'getCoalescedEvents' in PointerEvent.prototype ? '' : ' (unsupported)'}`,
+      );
+    }, 400);
+    return () => clearInterval(id);
+  }, []);
+
   // Entering or leaving focus mode changes the side margins: refit unless the user zoomed.
   useEffect(() => {
     if (!laidOut.current) return;
@@ -905,12 +941,16 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
     canvas.addEventListener('wheel', onWheel, { passive: false });
     // Stop iOS from turning a long press / double tap into selection, callouts or zoom.
     const prevent = (e: Event) => e.preventDefault();
+    // Also stop it on move: otherwise iPadOS can claim a fast Pencil stroke as a
+    // scroll, Scribble or system gesture and cancel it half-way (a broken line).
     canvas.addEventListener('touchstart', prevent, { passive: false });
+    canvas.addEventListener('touchmove', prevent, { passive: false });
     canvas.addEventListener('gesturestart', prevent);
     return () => {
       ro.disconnect();
       canvas.removeEventListener('wheel', onWheel);
       canvas.removeEventListener('touchstart', prevent);
+      canvas.removeEventListener('touchmove', prevent);
       canvas.removeEventListener('gesturestart', prevent);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1261,7 +1301,22 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
         return;
       }
     }
-    if (e.pointerType === 'pen') penDown.current = true;
+    if (e.pointerType === 'pen') {
+      penDown.current = true;
+      inkStats.current.down++;
+      const c = cancelled.current;
+      if (c && !actionRef.current && performance.now() - c.t < RESUME_MS && Math.hypot(p.x - c.at.x, p.y - c.at.y) < RESUME_PX) {
+        // The system interrupted this stroke a moment ago: keep drawing it.
+        clearTimeout(c.timer);
+        cancelled.current = null;
+        inkStats.current.resumed++;
+        const w = toWorld(p);
+        c.a.stroke.points.push([w.x, w.y - c.a.top, pressureOf(e)]);
+        actionRef.current = { ...c.a, pid: e.pointerId };
+        scheduleDraw(false);
+        return;
+      }
+    }
     if (actionRef.current) return; // one drawing pointer at a time
     startAction(e, toWorld(p));
   };
@@ -1287,6 +1342,10 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
     }
     const native = e.nativeEvent;
     const coalesced = native.getCoalescedEvents?.() ?? [];
+    if (e.pointerType === 'pen') {
+      inkStats.current.moves++;
+      inkStats.current.coalesced += coalesced.length;
+    }
     for (const ev of coalesced.length ? coalesced : [native]) {
       const w = toWorld(local(ev));
       if (a.kind === 'draw') {
@@ -1464,12 +1523,40 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
       penSeen.current = performance.now();
     }
     if (e.pointerType === 'touch' && !touches().length) viewBeforeTouch.current = null;
+    if (e.pointerType === 'pen') {
+      if (e.type === 'pointercancel') inkStats.current.cancel++;
+      else inkStats.current.up++;
+    }
     const a = actionRef.current;
     if (a && a.pid === e.pointerId) {
       actionRef.current = null;
-      const cancelled = e.type === 'pointercancel' && a.kind !== 'draw' && a.kind !== 'erase';
       clearTimeout(holdTimer.current);
-      if (cancelled) {
+      if (e.type === 'pointercancel' && e.pointerType === 'pen' && a.kind === 'draw') {
+        // Keep the stroke open briefly: the Pencil usually comes straight back down.
+        const prev = cancelled.current;
+        if (prev) {
+          clearTimeout(prev.timer);
+          finishAction(prev.a);
+        }
+        const at = local(e);
+        cancelled.current = {
+          a,
+          t: performance.now(),
+          at,
+          timer: setTimeout(() => {
+            const c = cancelled.current;
+            cancelled.current = null;
+            if (c) finishAction(c.a);
+          }, RESUME_MS),
+        };
+        return;
+      }
+      if (e.pointerType === 'pen' && a.kind === 'draw') {
+        inkStats.current.strokes++;
+        inkStats.current.lastPts = a.stroke.points.length;
+      }
+      const wasCancelled = e.type === 'pointercancel' && a.kind !== 'draw' && a.kind !== 'erase';
+      if (wasCancelled) {
         actionRef.current = a;
         cancelAction();
       } else finishAction(a);
@@ -1830,7 +1917,8 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
           <canvas ref={baseRef} className="absolute inset-0" />
           <canvas
             ref={liveRef}
-            className="absolute inset-0 touch-none"
+            className="absolute inset-0 touch-none select-none"
+            style={{ WebkitTouchCallout: 'none', WebkitUserSelect: 'none' }}
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
@@ -1841,6 +1929,9 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
             }}
             onContextMenu={(e) => e.preventDefault()}
           />
+          {inkDebug && (
+            <div className="pointer-events-none absolute bottom-2 left-2 z-20 rounded-lg bg-black/75 px-2.5 py-1.5 font-mono text-[11px] text-white">{inkDebug}</div>
+          )}
           <div ref={overlayRef} className="absolute left-0 top-0 origin-top-left pointer-events-none" style={{ width: layout.current.maxW }}>
             {textItems.map(({ it, top }) => {
               return (
