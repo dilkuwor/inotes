@@ -23,6 +23,7 @@ import {
   trashNotebooks,
 } from '@/lib/repo';
 import { groupNotebooks, rootFolder, type GroupBy } from '@/lib/grouping';
+import { GLYPHS, glyphFromName, notebookGlyph } from '@/lib/glyphs';
 import { useAccent } from '@/lib/accent';
 import LibrarySidebar, { RECENT_DAYS } from './LibrarySidebar';
 import { exportBackup, importAsNotebook, importBackup } from '@/lib/files';
@@ -36,15 +37,17 @@ import {
   BackIcon,
   BookIcon,
   CanvasIcon,
+  CalendarIcon,
   CaretDownIcon,
   CheckIcon,
+  GLYPH_ICONS,
+  SortIcon,
   FileIcon,
   FileImportIcon,
   FilterIcon,
   GridIcon,
   HandwriteIcon,
   ListIcon,
-  NotebookIcon,
   PencilIcon,
   ScanIcon,
   UploadIcon,
@@ -272,10 +275,23 @@ function NameDialog({ title, initial, onSave, onClose }: { title: string; initia
   );
 }
 
+/** Soft painted hills in a notebook's color: the landscape at the bottom of its watercolor wash. */
+function Hills({ color, className }: { color: string; className: string }) {
+  return (
+    <span aria-hidden className={`pointer-events-none ${className}`}>
+      <svg viewBox="0 0 200 60" preserveAspectRatio="none" className="block h-full w-full blur-[0.6px]">
+        <path d="M0 30 C30 14 62 18 92 28 S150 12 200 24 L200 60 L0 60 Z" fill={color} fillOpacity={0.13} />
+        <path d="M0 44 C38 30 78 38 118 44 S178 32 200 38 L200 60 L0 60 Z" fill={color} fillOpacity={0.2} />
+      </svg>
+    </span>
+  );
+}
+
 type DialogState =
   | null
   | { kind: 'move'; nb: Notebook }
   | { kind: 'tags'; nb: Notebook }
+  | { kind: 'icon'; nb: Notebook }
   | { kind: 'newFolder'; parentId?: string }
   | { kind: 'bulkMove' }
   | { kind: 'bulkTags' }
@@ -501,6 +517,41 @@ export default function Library() {
           />
         </Dialog>
       )}
+      {dialog?.kind === 'icon' && (
+        <Dialog title={`Icon for “${dialog.nb.title}”`} onClose={() => setDialog(null)}>
+          <div className="grid grid-cols-6 gap-1.5">
+            {GLYPHS.map((g) => {
+              const Glyph = GLYPH_ICONS[g];
+              const on = dialog.nb.icon === g;
+              return (
+                <button
+                  key={g}
+                  title={g}
+                  className={`aspect-square grid place-items-center rounded-xl ${on ? 'ring-2 ring-blue-500 bg-blue-500/10' : 'hover:bg-black/5 dark:hover:bg-white/10'}`}
+                  style={{ color: dialog.nb.color }}
+                  onClick={() => {
+                    db.notebooks.update(dialog.nb.id, { icon: g });
+                    setDialog(null);
+                  }}
+                >
+                  <Glyph size={26} />
+                </button>
+              );
+            })}
+          </div>
+          <button
+            className={`mt-3 w-full rounded-lg px-3 py-2 text-sm ${dialog.nb.icon ? 'hover:bg-black/5 dark:hover:bg-white/10' : 'bg-blue-500/10 text-blue-600 dark:text-blue-400'}`}
+            onClick={() => {
+              db.notebooks.where('id').equals(dialog.nb.id).modify((n) => {
+                delete n.icon;
+              });
+              setDialog(null);
+            }}
+          >
+            Automatic (from the title or subject)
+          </button>
+        </Dialog>
+      )}
       {dialog?.kind === 'moveFolder' && (
         <Dialog title={`Move subject “${dialog.folder.name}”`} onClose={() => setDialog(null)}>
           <FolderPicker
@@ -621,10 +672,25 @@ export default function Library() {
     const n = pageInfo?.counts.get(nb.id) ?? 0;
     return `${n} page${n === 1 ? '' : 's'} • ${timeAgo(nb.updatedAt)}`;
   };
-  const KindIcon = ({ nb, size }: { nb: Notebook; size: number }) => {
-    if (nb.kind === 'canvas') return <CanvasIcon size={size} />;
-    if (pageInfo?.first.get(nb.id)?.backgroundId) return <FileImportIcon size={size} />;
-    return <NotebookIcon size={size} />;
+  /** The notebook's picture: chosen by the user, else canvas / imported PDF, else from its title or subject. */
+  const KindIcon = ({ nb, size, painted }: { nb: Notebook; size: number; painted?: boolean }) => {
+    if (!nb.icon && nb.kind === 'canvas') return <CanvasIcon size={size} painted={painted} />;
+    if (!nb.icon && pageInfo?.first.get(nb.id)?.backgroundId) return <FileImportIcon size={size} painted={painted} />;
+    const Glyph = GLYPH_ICONS[notebookGlyph(nb, rootFolder(folders, nb.folderId)?.name)];
+    return <Glyph size={size} painted={painted} />;
+  };
+  const SubjectPill = ({ subject }: { subject: Folder }) => {
+    const g = glyphFromName(subject.name);
+    const Glyph = g ? GLYPH_ICONS[g] : FolderIcon;
+    return (
+      <span
+        className="subject-pill inline-flex max-w-full items-center gap-1.5 rounded-lg px-2.5 py-1 text-sm font-medium"
+        style={{ '--c': subject.color ?? '#64748b' } as React.CSSProperties}
+      >
+        <Glyph size={16} />
+        <span className="truncate">{subject.name}</span>
+      </span>
+    );
   };
   const favButton = (nb: Notebook, className: string) => (
     <button
@@ -660,6 +726,9 @@ export default function Library() {
             <button className={menuItem} onClick={() => setDialog({ kind: 'tags', nb })}>
               <TagIcon size={18} /> Tags…
             </button>
+            <button className={menuItem} onClick={() => setDialog({ kind: 'icon', nb })}>
+              <ImageIcon size={18} /> Change icon…
+            </button>
             <button className={menuItem} onClick={() => duplicateNotebook(nb.id)}>
               <CopyIcon size={18} /> Duplicate
             </button>
@@ -682,11 +751,79 @@ export default function Library() {
     );
   const surface = 'rounded-2xl bg-white dark:bg-slate-800 shadow-sm ring-1 ring-black/[.06] dark:ring-white/10';
 
+  /** List columns: check, notebook, [subject], pages, last edited, star, menu. Small screens keep check, notebook, star, menu. */
+  const colsFor = (withSubject: boolean) =>
+    withSubject
+      ? 'grid grid-cols-[2.25rem_minmax(0,1fr)_2.5rem_2.5rem] md:grid-cols-[2.25rem_minmax(0,2.4fr)_minmax(0,1.3fr)_minmax(0,0.9fr)_minmax(0,1fr)_2.5rem_2.5rem] items-center gap-x-3'
+      : 'grid grid-cols-[2.25rem_minmax(0,1fr)_2.5rem_2.5rem] md:grid-cols-[2.25rem_minmax(0,2.6fr)_minmax(0,1fr)_minmax(0,1fr)_2.5rem_2.5rem] items-center gap-x-3';
+  const checkBox = (on: boolean, label: string, onClick: (e: React.MouseEvent) => void) => (
+    <button role="checkbox" aria-checked={on} aria-label={label} className="h-9 w-9 grid place-items-center" onClick={onClick}>
+      <span
+        className={`h-[22px] w-[22px] grid place-items-center rounded-md border-2 transition-colors ${
+          on ? 'border-blue-600 bg-blue-600 text-white' : 'border-slate-300 dark:border-slate-500 bg-white dark:bg-slate-800'
+        }`}
+      >
+        {on && <CheckIcon size={14} />}
+      </span>
+    </button>
+  );
+  /** A small spiral notebook with the notebook's picture, for list rows. */
+  const MiniCover = ({ nb }: { nb: Notebook }) => (
+    <span
+      className="nb-wash relative h-12 w-[60px] shrink-0 overflow-hidden rounded-r-md rounded-l-sm shadow-sm ring-1 ring-black/10"
+      style={{ '--nb': nb.color } as React.CSSProperties}
+    >
+      <Hills color={nb.color} className="absolute inset-x-0 bottom-0 h-1/2" />
+      <span className="nb-spine absolute left-0 inset-y-0 w-2 rounded-l-sm" style={{ backgroundColor: nb.color }} />
+      <span className="nb-mini-rings" aria-hidden>
+        {Array.from({ length: 5 }, (_, i) => (
+          <i key={i} />
+        ))}
+      </span>
+      <span className="absolute inset-y-0 left-2 right-0 grid place-items-center" style={{ color: nb.color }}>
+        <KindIcon nb={nb} size={26} painted />
+      </span>
+    </span>
+  );
+
   /** Notebooks as cards ('cover' shows a preview of the first page) or as list rows. */
-  const grid = (list: Notebook[], sortableGrid: boolean, style: 'cover' | 'compact' = 'compact') => {
+  const grid = (list: Notebook[], sortableGrid: boolean, style: 'cover' | 'compact' = 'compact', withHeader = false) => {
     const asList = layout === 'list';
+    const allPicked = list.length > 0 && list.every((n) => picked.has(n.id));
+    // The Subject column only when the list mixes subjects and at least one notebook has one.
+    const showSubject = mixed && list.some((n) => rootFolder(folders, n.folderId));
+    const rowCols = colsFor(showSubject);
+    const sortHead = (label: string, s: Sort) =>
+      view === 'recent' || needle ? (
+        <span>{label}</span>
+      ) : (
+        <button className={`flex items-center gap-1 hover:text-slate-900 dark:hover:text-white ${sort === s ? 'text-slate-900 dark:text-white' : ''}`} onClick={() => setSort(s)}>
+          {label} <SortIcon size={15} />
+        </button>
+      );
     return (
-      <div className={asList ? `${surface} divide-y divide-black/5 dark:divide-white/10` : 'grid grid-cols-[repeat(auto-fill,minmax(230px,1fr))] gap-5'}>
+      <div className={asList ? `${surface} overflow-visible divide-y divide-black/5 dark:divide-white/10` : 'grid grid-cols-[repeat(auto-fill,minmax(230px,1fr))] gap-5'}>
+        {asList && withHeader && (
+          <div className={`hidden md:grid ${rowCols} rounded-t-2xl bg-slate-50/80 dark:bg-white/5 px-3 py-2.5 text-[15px] font-medium text-slate-600 dark:text-slate-300`}>
+            {checkBox(allPicked, 'Select all', () => {
+              setSelecting(true);
+              setPicked((p) => {
+                const next = new Set(p);
+                for (const n of list) {
+                  if (allPicked) next.delete(n.id);
+                  else next.add(n.id);
+                }
+                return next;
+              });
+            })}
+            <span className="pl-[76px]">{sortHead('Notebook', 'name')}</span>
+            {showSubject && <span>Subject</span>}
+            <span>Pages</span>
+            <span>{sortHead('Last Edited', 'recent')}</span>
+            <span />
+            <span />
+          </div>
+        )}
         {list.map((nb) => {
           const draggable = sortableGrid && !selecting;
           const dragging = draggable && sortable.dragId === nb.id;
@@ -698,7 +835,15 @@ export default function Library() {
           const first = pageInfo?.first.get(nb.id);
           const drag = draggable ? sortable.itemProps(nb.id) : {};
           const link = (cls: string, children: React.ReactNode) => (
-            <Link href={openHref(nb)} onClick={(e) => onCardClick(e, nb)} className={cls} draggable={false}>
+            <Link
+              href={openHref(nb)}
+              onClick={(e) => {
+                e.stopPropagation();
+                onCardClick(e, nb);
+              }}
+              className={cls}
+              draggable={false}
+            >
               {children}
             </Link>
           );
@@ -722,30 +867,54 @@ export default function Library() {
             </span>
           );
 
-          if (asList)
+          if (asList) {
+            const subjectOf = rootFolder(folders, nb.folderId);
+            const n = pageInfo?.counts.get(nb.id) ?? 0;
             return (
-              <div key={nb.id} className={`relative group flex items-center gap-4 pl-6 pr-3 py-3 ${dragging ? 'opacity-30' : ''} ${isPicked ? 'bg-blue-600/10' : ''}`} {...drag}>
+              <div
+                key={nb.id}
+                className={`relative group ${rowCols} cursor-pointer px-3 py-2.5 transition-colors ${dragging ? 'opacity-30' : ''} ${
+                  isPicked ? 'bg-blue-600/10' : 'hover:bg-slate-50 dark:hover:bg-white/5'
+                }`}
+                {...drag}
+                onClick={(e) => {
+                  if (e.defaultPrevented) return;
+                  if (selecting) togglePick(nb.id);
+                  else router.push(openHref(nb));
+                }}
+              >
                 {before && <div className="absolute left-0 right-0 -top-px h-0.5 bg-blue-500" />}
-                <span className="absolute left-0 inset-y-2 w-1.5 rounded-r" style={{ backgroundColor: nb.color }} />
-                {pickMark(nb, 'left-3 top-1/2 -translate-y-1/2')}
-                {link(
-                  `flex flex-1 min-w-0 items-center gap-4 ${selecting ? 'pl-8' : ''}`,
-                  <>
-                    <span className="text-slate-500 shrink-0">
-                      <KindIcon nb={nb} size={26} />
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="display block truncate font-semibold">{nb.title}</span>
-                      {!!nb.tags?.length && <span className="block truncate text-xs text-blue-600 dark:text-blue-400">{nb.tags.map((t) => `#${t}`).join(' ')}</span>}
-                    </span>
-                    <span className="hidden md:block w-40 truncate">{subjectChip}</span>
-                    <span className="hidden sm:block w-48 text-right text-sm text-slate-500 tabular-nums">{meta(nb)}</span>
-                  </>,
-                )}
-                {favButton(nb, `h-9 w-9 ${nb.favorite ? '' : 'opacity-0 group-hover:opacity-100'}`)}
-                {menuFor(nb, 'relative')}
+                {checkBox(isPicked, `Select ${nb.title}`, (e) => {
+                  e.stopPropagation();
+                  if (!selecting) setSelecting(true);
+                  togglePick(nb.id);
+                })}
+                <span className="flex min-w-0 items-center gap-4">
+                  <MiniCover nb={nb} />
+                  <span className="min-w-0">
+                    {link('display block truncate text-[17px] font-semibold', nb.title)}
+                    {!!nb.tags?.length && <span className="block truncate text-xs text-blue-600 dark:text-blue-400">{nb.tags.map((t) => `#${t}`).join(' ')}</span>}
+                    <span className="block truncate text-sm text-slate-500 md:hidden">{meta(nb)}</span>
+                  </span>
+                </span>
+                {showSubject && <span className="hidden md:block min-w-0">{subjectOf ? <SubjectPill subject={subjectOf} /> : <span className="text-sm text-slate-400">—</span>}</span>}
+                <span className="hidden md:flex items-center gap-2 text-[15px] text-slate-600 dark:text-slate-300 tabular-nums">
+                  <FileIcon size={19} className="text-slate-400 shrink-0" />
+                  {n} page{n === 1 ? '' : 's'}
+                </span>
+                <span className="hidden md:flex items-center gap-2 text-[15px] text-slate-600 dark:text-slate-300 tabular-nums">
+                  <CalendarIcon size={19} className="text-slate-400 shrink-0" />
+                  {timeAgo(nb.updatedAt)}
+                </span>
+                <span className="grid place-items-center" onClick={(e) => e.stopPropagation()}>
+                  {favButton(nb, 'h-9 w-9')}
+                </span>
+                <span className="grid place-items-center" onClick={(e) => e.stopPropagation()}>
+                  {menuFor(nb, 'relative')}
+                </span>
               </div>
             );
+          }
 
           return (
             <div key={nb.id} className="relative group pl-2" {...drag}>
@@ -757,6 +926,7 @@ export default function Library() {
                 } ${isPicked ? 'ring-4 ring-blue-500' : ''} ${style === 'compact' ? 'nb-paper' : ''}`}
                 style={style === 'compact' ? ({ '--nb': nb.color } as React.CSSProperties) : undefined}
               >
+                {style === 'compact' && <Hills color={nb.color} className="absolute left-5 right-0 top-[30%] h-[28%]" />}
                 {spine}
                 {pickMark(nb, 'left-8 top-3')}
                 {style === 'cover'
@@ -774,10 +944,12 @@ export default function Library() {
                       </>,
                     )
                   : link(
-                      'flex h-40 flex-col pl-10 pr-4 py-4',
+                      'relative flex h-40 flex-col pl-10 pr-4 py-4',
                       <>
                         <span className="flex items-center gap-2 pr-8 text-slate-500">
-                          <KindIcon nb={nb} size={32} />
+                          <span style={{ color: nb.color }}>
+                            <KindIcon nb={nb} size={44} painted />
+                          </span>
                           {subjectChip}
                         </span>
                         <span className="display mt-auto truncate text-[17px] font-semibold">{nb.title}</span>
@@ -1233,7 +1405,7 @@ export default function Library() {
         </div>
       )}
 
-      {shown.length > 0 && groupBy === 'none' && grid(shown, true)}
+      {shown.length > 0 && groupBy === 'none' && grid(shown, true, 'compact', true)}
 
       {shown.length > 0 &&
         groupBy !== 'none' &&

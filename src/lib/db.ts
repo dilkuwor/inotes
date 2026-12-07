@@ -34,6 +34,8 @@ export interface Notebook {
   deletedAt?: number;
   /** 'canvas' notebooks are one page that grows as you write. */
   kind?: 'pages' | 'canvas';
+  /** Picture on the cover chosen by the user (a Glyph from lib/glyphs); picked automatically when unset. */
+  icon?: string;
 }
 
 export interface Page {

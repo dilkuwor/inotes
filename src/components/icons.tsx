@@ -2,6 +2,30 @@
 
 import type { Icon as PhosphorIcon, IconWeight } from '@phosphor-icons/react';
 import {
+  Airplane,
+  Article,
+  Bank,
+  Barbell,
+  BookOpenText,
+  Brain,
+  Briefcase,
+  Calculator,
+  CalendarBlank,
+  Camera,
+  CaretUpDown,
+  Code,
+  Flask,
+  ForkKnife,
+  GlobeHemisphereWest,
+  GraduationCap,
+  Heart,
+  Laptop,
+  Leaf,
+  Lightbulb,
+  MusicNotes,
+  Palette,
+  PencilLine,
+  User,
   ArrowClockwise,
   ArrowCounterClockwise,
   ArrowsClockwise,
@@ -67,8 +91,16 @@ import {
   X,
 } from '@phosphor-icons/react';
 import { useSettings, type Design } from '@/lib/settings';
+import type { Glyph } from '@/lib/glyphs';
 
-type Props = { size?: number; className?: string; /** Solid version (e.g. a favorite star). */ filled?: boolean };
+type Props = {
+  size?: number;
+  className?: string;
+  /** Solid version (e.g. a favorite star). */
+  filled?: boolean;
+  /** Soft tinted fill under the outline, for notebook pictures. */
+  painted?: boolean;
+};
 
 /** Each design draws icons in its own weight. */
 const WEIGHT: Record<Design, IconWeight> = {
@@ -79,12 +111,12 @@ const WEIGHT: Record<Design, IconWeight> = {
 };
 
 const icon = (Glyph: PhosphorIcon) =>
-  function Icon({ size = 20, className, filled }: Props) {
+  function Icon({ size = 20, className, filled, painted }: Props) {
     const { design } = useSettings();
     // Hairline icons get hard to see when small.
     let weight = WEIGHT[design] ?? 'regular';
     if (weight === 'thin' && size < 18) weight = 'light';
-    return <Glyph size={size} className={className} weight={filled ? 'fill' : weight} aria-hidden />;
+    return <Glyph size={size} className={className} weight={filled ? 'fill' : painted ? 'duotone' : weight} aria-hidden />;
   };
 
 export const BackIcon = icon(CaretLeft);
@@ -150,3 +182,32 @@ export const HelpIcon = icon(Question);
 export const ScanIcon = icon(Scan);
 export const HandwriteIcon = icon(Scribble);
 export const UploadIcon = icon(UploadSimple);
+export const CalendarIcon = icon(CalendarBlank);
+export const SortIcon = icon(CaretUpDown);
+
+/** Pictures for notebook covers and subject chips (see lib/glyphs). */
+export const GLYPH_ICONS: Record<Glyph, ReturnType<typeof icon>> = {
+  notes: icon(Article),
+  list: icon(ListBullets),
+  book: icon(BookOpenText),
+  brain: icon(Brain),
+  laptop: icon(Laptop),
+  leaf: icon(Leaf),
+  bulb: icon(Lightbulb),
+  pencil: icon(PencilLine),
+  briefcase: icon(Briefcase),
+  cap: icon(GraduationCap),
+  bank: icon(Bank),
+  plane: icon(Airplane),
+  code: icon(Code),
+  calc: icon(Calculator),
+  flask: icon(Flask),
+  globe: icon(GlobeHemisphereWest),
+  heart: icon(Heart),
+  user: icon(User),
+  music: icon(MusicNotes),
+  palette: icon(Palette),
+  food: icon(ForkKnife),
+  fitness: icon(Barbell),
+  camera: icon(Camera),
+};
