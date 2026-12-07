@@ -73,8 +73,10 @@ import {
   SectionIcon,
   ShapesIcon,
   RedoIcon,
+  LockIcon,
   RulerIcon,
   SparkleIcon,
+  UnlockIcon,
   TextIcon,
   TrashIcon,
   UndoIcon,
@@ -160,11 +162,18 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
   const [xformState, setXformState] = useState<Xform | null>(null);
   const [cropping, setCroppingState] = useState<string | null>(null);
   const [ruler, setRulerState] = useState(false);
+  /** Page lock: fingers and palms can't scroll, zoom or draw; only the Pencil (or mouse) writes. */
+  const [locked, setLocked] = useState(false);
+  const lockedRef = useRef(false);
   const [hasClip, setHasClip] = useState(!!clipboard);
   const [toast, setToast] = useState('');
   const [editing, setEditingState] = useState<Item | null>(null);
   const [current, setCurrent] = useState(0);
   const [focus, setFocus] = useState(false);
+  /** Focus mode drops the side margins so the page fills the screen width. */
+  const focusRef = useRef(false);
+  focusRef.current = focus;
+  const sideMargin = () => (focusRef.current ? 0 : MARGIN);
   const [, setVersion] = useState(0);
   const bump = () => setVersion((v) => v + 1);
 
@@ -285,7 +294,7 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
     const { w, h } = sizeRef.current;
     const contentH = (layout.current.total + (addTileShown() ? ADD_TILE_H : 0)) * v.s;
     const pw = layout.current.maxW * v.s;
-    const x = pw <= w ? (w - pw) / 2 : clamp(v.x, w - pw - MARGIN, MARGIN);
+    const x = pw <= w ? (w - pw) / 2 : clamp(v.x, w - pw - sideMargin(), sideMargin());
     const y = clamp(v.y, Math.min(TOP, h - contentH - MARGIN), TOP);
     return { s: v.s, x, y };
   };
@@ -305,7 +314,7 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
     autoFit.current = true;
     const { w } = sizeRef.current;
     const v = viewRef.current;
-    const s = clamp((w - MARGIN * 2) / layout.current.maxW, MIN_ZOOM, 2);
+    const s = clamp((w - sideMargin() * 2) / layout.current.maxW, MIN_ZOOM, 2);
     const y = keepScroll ? (v.y / v.s) * s : TOP - (layout.current.tops[currentRef.current] ?? 0) * s;
     setView({ s, x: 0, y });
   };
@@ -824,6 +833,14 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [notebook?.kind]);
 
+  // Entering or leaving focus mode changes the side margins: refit unless the user zoomed.
+  useEffect(() => {
+    if (!laidOut.current) return;
+    if (autoFit.current) fitWidth(true);
+    else setView(viewRef.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus]);
+
   useEffect(() => {
     const subs = unsubs.current;
     // Another device changed pages we have open: re-read them.
@@ -1211,6 +1228,7 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
 
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.pointerType === 'touch') {
+      if (lockedRef.current) return;
       // Palm rejection: ignore touches while the Pencil is down, hovering just above
       // the screen, or was lifted a moment ago (the hand resting between words).
       if (penDown.current || performance.now() - penSeen.current < PALM_WINDOW_MS) return;
@@ -1598,6 +1616,17 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
     }
   };
 
+  const toggleLock = () => {
+    const next = !lockedRef.current;
+    lockedRef.current = next;
+    setLocked(next);
+    if (next) {
+      // Drop any finger already on the page, as if the Pencil had come down.
+      rejectPalms();
+      flash('Page locked: only the Pencil writes. Tap the lock to scroll again.');
+    }
+  };
+
   const toggleRuler = () => {
     if (rulerRef.current) rulerRef.current = null;
     else {
@@ -1878,6 +1907,14 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
               ))}
               <button title="Ruler (move and rotate it with your fingers)" className={`${iconBtn} ${ruler ? activeBtn : ''}`} onClick={toggleRuler}>
                 <RulerIcon size={21} />
+              </button>
+              <button
+                title={locked ? 'Unlock page (let fingers scroll and zoom)' : 'Lock page (ignore palm and fingers while writing)'}
+                aria-pressed={locked}
+                className={`${iconBtn} ${locked ? activeBtn : ''}`}
+                onClick={toggleLock}
+              >
+                {locked ? <LockIcon size={21} /> : <UnlockIcon size={21} />}
               </button>
               {hasClip && (
                 <button title="Paste (⌘V)" className={iconBtn} onClick={paste}>

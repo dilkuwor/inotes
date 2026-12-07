@@ -48,6 +48,8 @@ import {
   Image,
   Info,
   Lasso,
+  LockSimple,
+  LockSimpleOpen,
   MagnifyingGlass,
   Notepad,
   PenNib,
@@ -120,6 +122,8 @@ export const SyncIcon = icon(ArrowsClockwise);
 export const ShareIcon = icon(Export);
 export const SparkleIcon = icon(Sparkle);
 export const RulerIcon = icon(Ruler);
+export const LockIcon = icon(LockSimple);
+export const UnlockIcon = icon(LockSimpleOpen);
 export const ShapesIcon = icon(Shapes);
 export const CutIcon = icon(Scissors);
 export const PasteIcon = icon(ClipboardText);
