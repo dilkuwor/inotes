@@ -10,21 +10,26 @@ import {
   IDENTITY,
   PAGE_H,
   PAGE_W,
-  TEXT_LINE,
-  TEXT_SIZE,
+  LINE_GAP,
+  TEXT_FONT,
   applyXform,
+  caretAt,
   drawImageItem,
   drawLiveStroke,
   drawPaper,
   drawStroke,
   eraseStrokePart,
   hitStroke,
+  newTextBox,
   pageH,
   pageW,
   pointInRect,
   rectCenterInLasso,
   strokeBounds,
   strokeInLasso,
+  textHeight,
+  textLine,
+  textSize,
   unionRect,
   xformItem,
   xformPoint,
@@ -784,14 +789,15 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
     if (!d) return;
     const orig = d.items.find((i) => i.id === ed.id);
     const text = ed.data.replace(/\s+$/, '');
+    const next = { ...ed, data: text, h: textHeight({ ...ed, data: text }) };
     const change = emptyChange();
     if (!orig) {
-      if (text) change.itemsAfter = [{ ...ed, data: text }];
+      if (text) change.itemsAfter = [next];
     } else if (!text) {
       change.itemsBefore = [orig];
-    } else if (text !== orig.data || ed.h !== orig.h) {
+    } else if (text !== orig.data || next.h !== orig.h) {
       change.itemsBefore = [orig];
-      change.itemsAfter = [{ ...ed, data: text }];
+      change.itemsAfter = [next];
     }
     applyHistory([{ doc: d, change }]);
   };
@@ -1418,24 +1424,35 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
   const finishTap = (pageId: string, lp: Pt) => {
     const d = docs.current.get(pageId);
     if (!d) return;
-    const pw = pageW(pagesRef.current.find((p) => p.id === pageId) ?? {});
-    const hit = [...d.items].reverse().find((it) => it.type === 'text' && pointInRect(lp.x, lp.y, it, 8));
-    const item: Item = hit
-      ? { ...hit }
-      : {
-          id: uid(),
-          pageId,
-          z: nextZ(),
-          type: 'text',
-          x: lp.x,
-          y: lp.y - (TEXT_SIZE * TEXT_LINE) / 2,
-          w: Math.max(200, Math.min(560, pw - lp.x - 24)),
-          h: TEXT_SIZE * TEXT_LINE,
-          data: '',
-        };
+    const page = pagesRef.current.find((p) => p.id === pageId) ?? { template: 'lined' as const };
+    const texts = [...d.items].reverse().filter((it) => it.type === 'text');
+    let item: Item;
+    let caret: number;
+    const hit = texts.find((it) => pointInRect(lp.x, lp.y, it, 8));
+    // A tap a line or two under a text box carries on typing in it rather than starting a new one.
+    const above = hit
+      ? undefined
+      : texts.find((it) => {
+          const gap = lp.y - (it.y + it.h);
+          return gap >= 0 && gap < textLine(it) * 3 && lp.x > it.x - 40 && lp.x < it.x + it.w;
+        });
+    if (hit) {
+      item = { ...hit };
+      caret = caretAt(hit, lp.x, lp.y);
+    } else if (above) {
+      const rows = Math.floor((lp.y - (above.y + above.h)) / textLine(above)) + 1;
+      item = { ...above, data: above.data + '\n'.repeat(rows), h: above.h + rows * textLine(above) };
+      caret = item.data.length;
+    } else {
+      item = { id: uid(), pageId, z: nextZ(), type: 'text', ...newTextBox(page, lp), h: 0, data: '' };
+      item.h = textLine(item);
+      caret = 0;
+    }
     // Focus synchronously inside the user gesture so iPadOS shows the keyboard / Scribble.
     flushSync(() => setEditing(item));
-    textareaRef.current?.focus();
+    const ta = textareaRef.current;
+    ta?.focus();
+    ta?.setSelectionRange(caret, caret);
   };
 
   const finishAction = (a: Action) => {
@@ -1668,7 +1685,7 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
     try {
       const text = await convertInk(c);
       if (!text) return flash('No text found in the selection.');
-      const lines = text.split('\n').length;
+      const lh = pagesRef.current.find((p) => p.id === s.sel.pageId)?.lineGap ?? LINE_GAP;
       const item: Item = {
         id: uid(),
         pageId: s.sel.pageId,
@@ -1677,9 +1694,11 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
         x: r.x,
         y: r.y,
         w: Math.max(200, r.w),
-        h: Math.max(lines, 1) * TEXT_SIZE * TEXT_LINE,
+        h: 0,
         data: text,
+        lh,
       };
+      item.h = textHeight(item);
       applyHistory([{ doc: s.d, change: { ...emptyChange(), strokesBefore: s.strokes, itemsAfter: [item] } }]);
       setSelection(null);
       setToast('');
@@ -1942,8 +1961,9 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
                     left: it.x,
                     top: top + it.y,
                     width: it.w,
-                    fontSize: TEXT_SIZE,
-                    lineHeight: TEXT_LINE,
+                    fontSize: textSize(it),
+                    lineHeight: `${textLine(it)}px`,
+                    fontFamily: TEXT_FONT,
                   }}
                 >
                   {it.data}
@@ -1951,25 +1971,41 @@ export default function Editor({ pageId: startPageId }: { pageId: string }) {
               );
             })}
             {editing && (
-              <textarea
-                ref={textareaRef}
-                value={editing.data}
-                placeholder="Type, or write with Apple Pencil…"
-                onChange={(e) =>
-                  setEditing({ ...editing, data: e.target.value, h: Math.max(TEXT_SIZE * TEXT_LINE, e.target.scrollHeight) })
-                }
-                onBlur={commitEditing}
-                className="absolute pointer-events-auto resize-none overflow-hidden bg-blue-50/60 outline-2 outline-blue-400 rounded-sm p-0 border-0 text-gray-900 select-text"
-                style={{
-                  left: editing.x,
-                  top: editingTop + editing.y,
-                  width: editing.w,
-                  height: editing.h,
-                  fontSize: TEXT_SIZE,
-                  lineHeight: TEXT_LINE,
-                  fontFamily: '-apple-system, system-ui, sans-serif',
-                }}
-              />
+              <>
+                {/* A faint bar beside the text marks the box being typed in; the box itself is invisible. */}
+                <div
+                  className="absolute rounded-full bg-blue-400/50"
+                  style={{ left: editing.x - 10, top: editingTop + editing.y + 4, width: 3, height: editing.h - 8 }}
+                />
+                <textarea
+                  ref={textareaRef}
+                  value={editing.data}
+                  onChange={(e) => {
+                    const ta = e.target;
+                    const lh = textLine(editing);
+                    // Measure the content, not the current box, so the box can shrink as well as grow.
+                    ta.style.height = '0px';
+                    const h = Math.max(lh, Math.ceil(ta.scrollHeight / lh - 0.05) * lh);
+                    ta.style.height = `${h}px`;
+                    setEditing({ ...editing, data: ta.value, h });
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') e.currentTarget.blur();
+                  }}
+                  onBlur={commitEditing}
+                  spellCheck
+                  className="absolute pointer-events-auto resize-none overflow-hidden bg-transparent outline-none p-0 border-0 text-gray-900 caret-blue-600 select-text"
+                  style={{
+                    left: editing.x,
+                    top: editingTop + editing.y,
+                    width: editing.w,
+                    height: editing.h,
+                    fontSize: textSize(editing),
+                    lineHeight: `${textLine(editing)}px`,
+                    fontFamily: TEXT_FONT,
+                  }}
+                />
+              </>
             )}
           </div>
 

@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { Stroke } from './db';
 import {
+  caretAt,
   hitStroke,
+  newTextBox,
+  wrapText,
   outline,
   outlineToSvg,
   pointInPolygon,
@@ -117,5 +120,42 @@ describe('selection transforms', () => {
     expect(out.w).toBe(200);
     expect(out.h).toBe(30);
     expect(out.x).toBe(-40);
+  });
+});
+
+describe('typed text', () => {
+  const mono = (t: string) => t.length * 10; // every character 10 units wide
+
+  it('wraps words and remembers where each line starts', () => {
+    expect(wrapText('aaa bbb ccc\ndd', 75, mono)).toEqual([
+      { text: 'aaa bbb', start: 0 },
+      { text: 'ccc', start: 8 },
+      { text: 'dd', start: 12 },
+    ]);
+  });
+
+  it('puts the caret at the tapped character', () => {
+    const box = { x: 0, y: 0, w: 75, data: 'aaa bbb ccc', lh: 40 };
+    expect(caretAt(box, 0, 10, mono)).toBe(0);
+    expect(caretAt(box, 26, 10, mono)).toBe(3);
+    expect(caretAt(box, 14, 50, mono)).toBe(9);
+    expect(caretAt(box, 500, 50, mono)).toBe(11);
+    expect(caretAt(box, 0, 500, mono)).toBe(11);
+  });
+
+  it('snaps new boxes to the ruled line under the tap and the margin', () => {
+    const b = newTextBox({ template: 'lined' }, { x: 180, y: 205 });
+    expect(b).toEqual({ x: 112, y: 206, w: 1024 - 48 - 112, lh: 40 });
+    // Above the first ruled line, text still starts on it.
+    expect(newTextBox({ template: 'lined' }, { x: 180, y: 20 }).y).toBe(86);
+    // Indented taps keep their x; spacing follows the page.
+    const wide = newTextBox({ template: 'lined', lineGap: 52 }, { x: 400, y: 300 });
+    expect(wide.x).toBe(400);
+    expect(wide.lh).toBe(52);
+    expect(wide.y).toBe(260 + 8);
+  });
+
+  it('snaps to the grid on grid paper', () => {
+    expect(newTextBox({ template: 'grid' }, { x: 133, y: 61 })).toMatchObject({ x: 120, y: 46 });
   });
 });

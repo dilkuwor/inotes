@@ -91,6 +91,8 @@ export interface Item {
   crop?: { x: number; y: number; w: number; h: number };
   /** Rotation in radians around the item's centre. */
   rot?: number;
+  /** Text line height in page units, matching the page ruling it was typed on. Older text boxes have none. */
+  lh?: number;
 }
 
 export interface Asset {

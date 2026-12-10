@@ -268,25 +268,131 @@ export function drawImageItem(ctx: CanvasRenderingContext2D, it: Item, bmp: Bitm
   ctx.restore();
 }
 
-/** Word-wrap text the same way the on-screen text boxes do (approximately). */
-export function drawTextItem(ctx: CanvasRenderingContext2D, it: Item) {
-  ctx.save();
-  ctx.font = `${TEXT_SIZE}px -apple-system, system-ui, sans-serif`;
-  ctx.fillStyle = '#111827';
-  ctx.textBaseline = 'top';
-  const lh = TEXT_SIZE * TEXT_LINE;
-  let y = it.y + (lh - TEXT_SIZE) / 2;
-  for (const para of it.data.split('\n')) {
+// ---------- Typed text ----------
+
+export const TEXT_FONT = '-apple-system, system-ui, sans-serif';
+/** Font size as a share of the line height for text boxes that follow the ruling. */
+const TEXT_SCALE = 0.6;
+/** How far below a row's top a ruled text box starts, as a share of the line height, so letters sit on the line. */
+const TEXT_DROP = 0.15;
+/** System font metrics (SF Pro), as a share of the font size. */
+const ASCENT = 0.95;
+const CONTENT = 1.19;
+
+/** Line height of a text box. Older boxes (no `lh`) keep the original 24px × 1.3. */
+export const textLine = (it: Pick<Item, 'lh'>) => it.lh ?? TEXT_SIZE * TEXT_LINE;
+export const textSize = (it: Pick<Item, 'lh'>) => (it.lh ? Math.round(it.lh * TEXT_SCALE) : TEXT_SIZE);
+export const textFont = (it: Pick<Item, 'lh'>) => `${textSize(it)}px ${TEXT_FONT}`;
+/** Distance from the top of a line box to its baseline, as CSS lays it out. */
+const baselineIn = (it: Pick<Item, 'lh'>) => (textLine(it) - CONTENT * textSize(it)) / 2 + ASCENT * textSize(it);
+
+type Measure = (s: string) => number;
+
+/** Word-wraps text like the on-screen text boxes (approximately). `start` is each line's index in `text`. */
+export function wrapText(text: string, width: number, measure: Measure): { text: string; start: number }[] {
+  const out: { text: string; start: number }[] = [];
+  let pos = 0;
+  for (const para of text.split('\n')) {
     let line = '';
+    let start = pos;
     for (const word of para.split(' ')) {
       const next = line ? `${line} ${word}` : word;
-      if (line && ctx.measureText(next).width > it.w) {
-        ctx.fillText(line, it.x, y);
-        y += lh;
+      if (line && measure(next) > width) {
+        out.push({ text: line, start });
+        start += line.length + 1;
         line = word;
       } else line = next;
     }
-    ctx.fillText(line, it.x, y);
+    out.push({ text: line, start });
+    pos += para.length + 1;
+  }
+  return out;
+}
+
+let measureCtx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null = null;
+function measurer(it: Pick<Item, 'lh'>): Measure {
+  measureCtx ??=
+    typeof OffscreenCanvas !== 'undefined'
+      ? new OffscreenCanvas(1, 1).getContext('2d')
+      : document.createElement('canvas').getContext('2d');
+  const ctx = measureCtx!;
+  ctx.font = textFont(it);
+  return (s) => ctx.measureText(s).width;
+}
+
+/** Height of a text box holding `data`, in whole lines. */
+export function textHeight(it: Pick<Item, 'lh' | 'w' | 'data'>) {
+  return Math.max(1, wrapText(it.data, it.w, measurer(it)).length) * textLine(it);
+}
+
+/** Index in the text nearest to a point inside the box (page units), for placing the caret where you tap. */
+export function caretAt(it: Pick<Item, 'lh' | 'x' | 'y' | 'w' | 'data'>, x: number, y: number, measure: Measure = measurer(it)) {
+  const lines = wrapText(it.data, it.w, measure);
+  const row = Math.floor((y - it.y) / textLine(it));
+  if (row < 0) return 0;
+  if (row >= lines.length) return it.data.length;
+  const line = lines[row];
+  const dx = x - it.x;
+  let prev = 0;
+  for (let i = 1; i <= line.text.length; i++) {
+    const w = measure(line.text.slice(0, i));
+    if (dx < (prev + w) / 2) return line.start + i - 1;
+    prev = w;
+  }
+  return line.start + line.text.length;
+}
+
+/** Templates whose rows sit on multiples of the line gap, so typed text can snap to them. */
+const ROWS_ON_GAP: Template[] = ['lined', 'grid', 'dotted', 'cornell', 'blank'];
+
+/**
+ * Where a new text box goes when you tap at `p`: on the ruled line below the tap, starting at the
+ * margin (or the nearest column), wide enough to run to the right edge.
+ */
+export function newTextBox(page: Pick<Page, 'template' | 'lineGap' | 'width'>, p: { x: number; y: number }) {
+  const G = page.lineGap ?? LINE_GAP;
+  const W = pageW(page);
+  let x = p.x;
+  let right = W - 48;
+  switch (page.template) {
+    case 'lined':
+      if (x < 260) x = 112;
+      break;
+    case 'grid':
+    case 'dotted':
+      x = Math.max(G, Math.round(x / G) * G);
+      right = W - G;
+      break;
+    case 'cornell': {
+      const cue = Math.round(W * 0.3);
+      if (x < cue) {
+        x = 20;
+        right = cue - 16;
+      } else if (x < cue + 160) x = cue + 20;
+      break;
+    }
+    case 'blank':
+      if (x < 160) x = 64;
+      right = W - 64;
+      break;
+  }
+  const w = Math.max(160, right - x);
+  if (!ROWS_ON_GAP.includes(page.template)) return { x, y: p.y - G / 2, w, lh: G };
+  const first = page.template === 'lined' ? G * 3 : page.template === 'cornell' ? G * 4 : G;
+  const lineY = Math.max(first, Math.ceil(p.y / G) * G);
+  return { x, y: lineY - G + Math.round(G * TEXT_DROP), w, lh: G };
+}
+
+/** Draws a text box the way the on-screen HTML lays it out (approximately). */
+export function drawTextItem(ctx: CanvasRenderingContext2D, it: Item) {
+  ctx.save();
+  ctx.font = textFont(it);
+  ctx.fillStyle = '#111827';
+  ctx.textBaseline = 'alphabetic';
+  const lh = textLine(it);
+  let y = it.y + baselineIn(it);
+  for (const line of wrapText(it.data, it.w, (s) => ctx.measureText(s).width)) {
+    ctx.fillText(line.text, it.x, y);
     y += lh;
   }
   ctx.restore();
