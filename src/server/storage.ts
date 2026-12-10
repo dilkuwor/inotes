@@ -39,7 +39,10 @@ async function ensureBucket() {
 
 export async function putObject(key: string, body: ArrayBuffer, type: string) {
   await ensureBucket();
-  const res = await s3().fetch(url(key), { method: 'PUT', body, headers: { 'Content-Type': type } });
+  // Sign, then send the bytes ourselves. Passing the signed Request to fetch inside Next.js streams the
+  // body chunked with no Content-Length, which MinIO/S3 reject (411 MissingContentLength).
+  const signed = await s3().sign(url(key), { method: 'PUT', body, headers: { 'Content-Type': type } });
+  const res = await fetch(signed.url, { method: 'PUT', headers: signed.headers, body, cache: 'no-store' });
   if (!res.ok) throw new Error(`Upload failed: ${res.status} ${await res.text()}`);
 }
 
